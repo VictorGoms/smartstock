@@ -1,0 +1,10 @@
+node_modules
+dist
+*.log
+.DS_Store
+
+# Material da apresentação (não vai para o repositório)
+apresentacao/
+*.pdf
+*.ppt
+*.pptx

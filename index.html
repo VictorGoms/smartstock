@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="pt-BR" data-surface="shop">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="SmartStock: loja de componentes eletrônicos em que cada pedido acende as gavetas certas no armazém." />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='2' y='4' width='20' height='16' rx='2' fill='%2314181f'/%3E%3Crect x='8' y='7.5' width='8' height='3' fill='%23fff'/%3E%3Ccircle cx='12' cy='15' r='2.4' fill='%23FFCB05'/%3E%3C/svg%3E"
+    />
+    <title>SmartStock</title>
+    <script>
+      document.documentElement.dataset.surface = location.pathname.startsWith('/admin') ? 'admin' : 'shop'
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
