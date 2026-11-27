@@ -8,7 +8,7 @@ Faça na ordem. Cada teste parte do anterior funcionando.
 |---|---|---|---|
 | 1 | `teste1_placa` | Só o USB | Placa, driver, upload e serial |
 | 2 | `teste2_wifi` | Só o USB | ESP32 entra no hotspot e o notebook alcança o IP |
-| 3 | `teste3_leds` | Fita no GPIO 13 + fonte 5V | Fita inteira, ordem dos nichos e cores |
+| 3 | `teste3_leds` | 9 LEDs (1 por nicho) no GPIO 23, 5V do ESP32 | Cada LED, ordem dos nichos e cores |
 | 4 | `teste4_sensores` | 9 sensores IR (+ fita, opcional) | Cada sensor no nicho certo |
 | 5 | Exemplo `CameraWebServer` | ESP32-CAM | Câmera e Wi-Fi da CAM |
 | 6 | `teste5_qrcode.html` (abre no navegador) | ESP32-CAM com o `CameraWebServer` | Gera as etiquetas QR dos 9 nichos e lê o código pelas fotos da câmera |
@@ -30,7 +30,7 @@ Faça na ordem. Cada teste parte do anterior funcionando.
 4. Abra o sketch, clique em **Carregar** e abra o **Monitor Serial** em **115200**.
 5. Se o upload travar em `Connecting....`, segure o botão **BOOT** da placa até começar a gravar.
 
-**Montagem:** monte com tudo desligado. GND da fonte e do ESP32 sempre juntos. Sensores IR em **3V3**, não em 5V. Nos testes, o ESP32 fica no USB e a fita na fonte; não ligue a fonte no VIN do ESP32 ao mesmo tempo.
+**Montagem:** siga o desenho `ligacao-completa.png` (e `ligacao-leds-cabo-de-rede.png` para soldar os LEDs) e monte com o USB desligado. Tudo é alimentado pelo USB do ESP32: sensores IR no **3V3** (nunca em 5V), LEDs no **5V** (pino U5). São 9 LEDs, 1 por nicho, ligados em corrente no GPIO 23. Sensores: A1=27, A2=18, A3=19, B1=25, B2=26, B3=32, C1=33, C2=21, C3=22 (montagem real do grupo; os desenhos `ligacao-*.png` ainda mostram os pinos antigos). A fonte externa não é usada; se um dia voltar, não a ligue no 5V do ESP32 com o USB conectado.
 
 ## ESP32-CAM (teste 5)
 
@@ -59,5 +59,5 @@ Com adaptador USB-TTL: 5V→5V, GND→GND, TX→U0R, RX→U0T, e um fio do **IO0
 | Hotspot não aparece na lista do teste 2 | Hotspot em 5 GHz. Mude para 2,4 GHz |
 | `Brownout detector was triggered` | Alimentação fraca. Troque a porta USB ou o cabo |
 | `Camera init failed` | Modelo errado no `#define` ou cabo flat da câmera mal encaixado |
-| Fita pisca errado ou só o 1º LED funciona | GND não unificado ou fio de dados solto. O resistor de 330 ohms ajuda |
+| LED pisca errado ou só o 1º LED funciona | Fio de dados solto ou solda ruim entre dois LEDs (o problema está entre o último que acende e o seguinte). O resistor de 330 ohms ajuda |
 | Sensor sempre "detectado" | Alcance alto demais (gire o trimpot) ou `DETECTA_EM_LOW` invertido |

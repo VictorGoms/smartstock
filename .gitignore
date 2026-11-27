@@ -8,3 +8,8 @@ apresentacao/
 *.pdf
 *.ppt
 *.pptx
+
+# Segredos (senha do hotspot, tokens): nunca vão para o repositório
+segredos.h
+.env
+.env.*

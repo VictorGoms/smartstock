@@ -7,9 +7,10 @@
 //   GND -> GND
 //   OUT -> GPIO do nicho (tabela abaixo)
 //
-//   Linha A: A1=14  A2=27  A3=26
-//   Linha B: B1=25  B2=33  B3=32
-//   Linha C: C1=18  C2=19  C3=21
+//   Pinos da montagem real do grupo (2026-11-27):
+//   Linha A: A1=27  A2=18  A3=19
+//   Linha B: B1=25  B2=26  B3=32
+//   Linha C: C1=33  C2=21  C3=22
 //
 // Coloque a mão em cada nicho. O nome aparece no Monitor Serial e, com a fita ligada,
 // o nicho acende em verde enquanto a mão estiver lá. Ajuste o alcance no parafuso
@@ -18,7 +19,7 @@
 #include <Adafruit_NeoPixel.h>
 
 const int NICHOS = 9;
-const int PINOS_SENSOR[NICHOS] = {14, 27, 26, 25, 33, 32, 18, 19, 21};
+const int PINOS_SENSOR[NICHOS] = {27, 18, 19, 25, 26, 32, 33, 21, 22};
 const char* NOMES[NICHOS] = {"A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3"};
 
 // FC-51 e a maioria dos módulos: a saída vai para LOW quando vê um obstáculo.
@@ -26,8 +27,8 @@ const char* NOMES[NICHOS] = {"A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3
 const bool DETECTA_EM_LOW = true;
 const unsigned long DEBOUNCE_MS = 50;
 
-const int PINO_FITA = 13;
-const int LEDS_POR_NICHO = 3;
+const int PINO_FITA = 23;  // DI do LED A1 (montagem real do grupo)
+const int LEDS_POR_NICHO = 1;  // 1 LED por quadrado (decidido em 2026-11-23)
 Adafruit_NeoPixel fita(NICHOS * LEDS_POR_NICHO, PINO_FITA, NEO_GRB + NEO_KHZ800);
 
 bool estado[NICHOS];            // estado confirmado: true = mão detectada
