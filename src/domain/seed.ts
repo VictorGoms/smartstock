@@ -5,6 +5,10 @@ const DAY_MS = 86_400_000
 
 export const SHELF_COLS = 3
 export const SHELF_ROWS = 3
+/** Na maquete, visto de frente, a coluna 1 fica à direita: linha A = A3, A2, A1. */
+export const SHELF_MIRRORED = true
+/** Estoque mínimo inicial de cada produto. Com o estoque nele ou abaixo, o LED do nicho fica azul. */
+export const DEFAULT_MIN_STOCK = 2
 
 function product(
   sku: string,
@@ -29,6 +33,7 @@ function product(
     priceCents,
     listPriceCents,
     stock,
+    minStock: DEFAULT_MIN_STOCK,
     binId,
     image: `/products/${photoId}.webp`,
     rating,
@@ -139,9 +144,11 @@ function seedProducts(): Product[] {
   ]
 }
 
+/** N1 = A1 ... N9 = C3. O LED e o sensor de cada nicho seguem a mesma ordem no ESP32. */
 function seedBins(): Bin[] {
   return Array.from({ length: SHELF_COLS * SHELF_ROWS }, (_, index) => ({
     id: `N${index + 1}`,
+    code: `${'ABC'[Math.floor(index / SHELF_COLS)]}${(index % SHELF_COLS) + 1}`,
     number: index + 1,
     ledIndex: index,
   }))
@@ -152,9 +159,8 @@ const emptyLed = (): BinLed => ({
   confirmed: null,
   orderId: null,
   lastOrderId: null,
-  inFlight: null,
-  sentAt: null,
-  confirmedAt: null,
+  sensor: null,
+  sensorAt: null,
   lastPickAt: null,
 })
 
@@ -181,6 +187,7 @@ function seedOrders(products: Product[], now: number): Order[] {
         pickedQty: qty,
         unitPriceCents: item.priceCents,
         pickedAt: createdAt + 600_000,
+        removedAt: createdAt + 300_000,
       }
     })
     const subtotal = lines.reduce((sum, line) => sum + line.unitPriceCents * line.qty, 0)
@@ -249,13 +256,13 @@ export function seedState(now = Date.now()): WarehouseState {
     leds: Object.fromEntries(bins.map((bin) => [bin.id, emptyLed()])),
     device: {
       id: 'esp32-armazem-01',
-      online: true,
+      online: false,
       rssi: null,
       uptimeS: null,
       freeHeapKb: null,
-      lastLatencyMs: null,
+      lastSeenAt: null,
       lastCameraRead: null,
-      transport: 'simulado',
+      transport: 'wifi',
     },
     log: [],
     nextOrder: 1041,

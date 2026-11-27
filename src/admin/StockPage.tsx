@@ -4,8 +4,8 @@ import type { FormEvent } from 'react'
 import { Link } from 'react-router'
 import { dispatch, useWarehouse } from '../client/warehouseClient'
 import { formatDateTime } from '../domain/format'
-import { availableQty, LOW_STOCK, nicheLabel, reservedQty } from '../domain/types'
-import type { MovementType, WarehouseState } from '../domain/types'
+import { availableQty, nicheLabel, reservedQty } from '../domain/types'
+import type { CameraMode, MovementType, WarehouseState } from '../domain/types'
 import { ProductImage } from '../ui/common'
 
 type MovementFilter = 'todos' | MovementType
@@ -35,10 +35,10 @@ function EntryForm({ state }: { state: WarehouseState }) {
     setMessage(result.ok ? { text: `Entrada de ${qty} un. registrada.`, ok: true } : { text: result.error, ok: false })
   }
 
-  async function readCamera() {
+  async function readCamera(mode: CameraMode) {
     if (!product) return
-    const result = await dispatch({ type: 'device/camera', code: product.sku })
-    setMessage(result.ok ? { text: `ESP32-CAM leu ${product.sku}: entrada de 1 un.`, ok: true } : { text: result.error, ok: false })
+    const result = await dispatch({ type: 'camera/read', code: product.sku, mode })
+    setMessage(result.ok ? { text: `QR ${product.sku}: ${result.message ?? 'lido'}.`, ok: true } : { text: result.error, ok: false })
   }
 
   return (
@@ -65,13 +65,21 @@ function EntryForm({ state }: { state: WarehouseState }) {
         />
       </div>
       <button type="submit" className="btn btn-primary">Registrar entrada</button>
-      {state.device.transport === 'simulado' && (
-        <button type="button" className="btn" disabled={!product || !state.device.online} onClick={() => void readCamera()}>
+      <div className="border-t border-line pt-3">
+        <p className="flex items-center gap-2 text-sm font-medium">
           <Camera className="size-4" aria-hidden="true" />
-          Simular leitura da ESP32-CAM
-        </button>
-      )}
-      {!state.device.online && <p className="text-sm text-muted">Com o ESP32 offline a câmera não responde.</p>}
+          Simular o QR deste produto na câmera
+        </p>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <button type="button" className="btn" disabled={!product} onClick={() => void readCamera('entrada')}>
+            Entrada (+1)
+          </button>
+          <button type="button" className="btn" disabled={!product} onClick={() => void readCamera('saida')}>
+            Saída (−1)
+          </button>
+        </div>
+        <p className="mt-1.5 text-sm text-muted">Na saída, o QR conclui o pedido que espera este produto.</p>
+      </div>
       {message && (
         <p className={`text-sm ${message.ok ? 'text-ok' : 'text-danger'}`} role="status">{message.text}</p>
       )}
@@ -87,7 +95,7 @@ export function StockPage() {
     () =>
       state.products
         .map((product) => ({ product, available: availableQty(product, state.orders) }))
-        .filter(({ available }) => available <= LOW_STOCK)
+        .filter(({ product, available }) => available <= product.minStock)
         .sort((a, b) => a.available - b.available),
     [state.products, state.orders],
   )
@@ -161,10 +169,10 @@ export function StockPage() {
           <section className="border border-line bg-surface p-4" aria-labelledby="alertas">
             <h2 id="alertas" className="flex items-center gap-2 font-label text-xl font-semibold">
               <TriangleAlert className="size-4 text-warn" aria-hidden="true" />
-              Estoque baixo ({alerts.length})
+              No estoque mínimo ({alerts.length})
             </h2>
             {alerts.length === 0 ? (
-              <p className="mt-1 text-sm text-muted">Todos os produtos estão acima de {LOW_STOCK} unidades.</p>
+              <p className="mt-1 text-sm text-muted">Todos os produtos estão acima do estoque mínimo.</p>
             ) : (
               <ul className="mt-2 flex flex-col divide-y divide-line">
                 {alerts.map(({ product, available }) => {
@@ -176,7 +184,7 @@ export function StockPage() {
                       <span className="min-w-0 flex-1 text-sm leading-tight">
                         {product.title}
                         <span className="block text-muted">
-                          {bin ? nicheLabel(bin) : 'Sem nicho'}
+                          {bin ? nicheLabel(bin) : 'Sem nicho'} · mínimo {product.minStock}
                           {reserved > 0 && ` · ${reserved} reservado(s)`}
                         </span>
                       </span>

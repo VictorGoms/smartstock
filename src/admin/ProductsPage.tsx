@@ -3,7 +3,8 @@ import { useMemo, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import { dispatch, useWarehouse } from '../client/warehouseClient'
 import { centsToInput, formatBRL, parsePriceToCents } from '../domain/format'
-import { availableQty, CATEGORIES, LOW_STOCK, nicheLabel } from '../domain/types'
+import { DEFAULT_MIN_STOCK } from '../domain/seed'
+import { availableQty, CATEGORIES, nicheLabel } from '../domain/types'
 import type { Category, Product, WarehouseState } from '../domain/types'
 import { ProductImage } from '../ui/common'
 import { imageFileToDataUrl } from './imageUpload'
@@ -16,6 +17,7 @@ interface FormValues {
   price: string
   listPrice: string
   stock: string
+  minStock: string
   binId: string
   image: string
 }
@@ -28,6 +30,7 @@ const toForm = (product: Product | null): FormValues => ({
   price: product ? centsToInput(product.priceCents) : '',
   listPrice: product?.listPriceCents ? centsToInput(product.listPriceCents) : '',
   stock: product ? String(product.stock) : '0',
+  minStock: String(product?.minStock ?? DEFAULT_MIN_STOCK),
   binId: product?.binId ?? '',
   image: product?.image ?? '',
 })
@@ -43,6 +46,7 @@ function ProductForm({ product, state, onClose }: FormProps) {
   const [priceError, setPriceError] = useState<string | null>(null)
   const [listPriceError, setListPriceError] = useState<string | null>(null)
   const [stockError, setStockError] = useState<string | null>(null)
+  const [minStockError, setMinStockError] = useState<string | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -71,11 +75,13 @@ function ProductForm({ product, state, onClose }: FormProps) {
     const listPriceCents = values.listPrice.trim() ? parsePriceToCents(values.listPrice) : null
     const listPriceInvalid = values.listPrice.trim() !== '' && listPriceCents === null
     const stock = /^\d+$/.test(values.stock.trim()) ? Number(values.stock) : null
+    const minStock = /^\d+$/.test(values.minStock.trim()) ? Number(values.minStock) : null
     setPriceError(priceCents ? null : 'Use um valor maior que zero, como 54,90.')
     setListPriceError(listPriceInvalid ? 'Use um valor como 79,90 ou deixe em branco.' : null)
     setStockError(stock === null ? 'Use um número inteiro, zero ou maior.' : null)
+    setMinStockError(minStock === null ? 'Use um número inteiro, zero ou maior.' : null)
     setFormError(null)
-    if (!priceCents || listPriceInvalid || stock === null) return
+    if (!priceCents || listPriceInvalid || stock === null || minStock === null) return
 
     setSaving(true)
     const result = await dispatch({
@@ -89,6 +95,7 @@ function ProductForm({ product, state, onClose }: FormProps) {
         priceCents,
         listPriceCents,
         stock,
+        minStock,
         binId: values.binId || null,
         image: values.image,
       },
@@ -179,14 +186,32 @@ function ProductForm({ product, state, onClose }: FormProps) {
           {stockError && <p id="estoque-erro" className="mt-1 text-sm text-danger">{stockError}</p>}
         </div>
         <div>
-          <label className="label" htmlFor="nicho">Nicho</label>
-          <select id="nicho" className="field" value={values.binId} onChange={(e) => set('binId', e.target.value)}>
-            <option value="">Fora da estante</option>
-            {freeBins.map((bin) => (
-              <option key={bin.id} value={bin.id}>{nicheLabel(bin)}</option>
-            ))}
-          </select>
+          <label className="label" htmlFor="estoque-minimo">Estoque mínimo</label>
+          <input
+            id="estoque-minimo"
+            className="field"
+            inputMode="numeric"
+            value={values.minStock}
+            aria-invalid={Boolean(minStockError)}
+            aria-describedby={minStockError ? 'estoque-minimo-erro' : 'estoque-minimo-ajuda'}
+            onChange={(e) => set('minStock', e.target.value)}
+          />
+          {minStockError ? (
+            <p id="estoque-minimo-erro" className="mt-1 text-sm text-danger">{minStockError}</p>
+          ) : (
+            <p id="estoque-minimo-ajuda" className="mt-1 text-sm text-muted">Nele ou abaixo, o LED fica azul.</p>
+          )}
         </div>
+      </div>
+
+      <div>
+        <label className="label" htmlFor="nicho">Nicho</label>
+        <select id="nicho" className="field" value={values.binId} onChange={(e) => set('binId', e.target.value)}>
+          <option value="">Fora da estante</option>
+          {freeBins.map((bin) => (
+            <option key={bin.id} value={bin.id}>{nicheLabel(bin)}</option>
+          ))}
+        </select>
       </div>
 
       <div>
@@ -317,7 +342,7 @@ export function ProductsPage() {
                     <td className="px-3 py-2 text-right tabular-nums">{product.stock}</td>
                     <td
                       className={`px-3 py-2 text-right font-medium tabular-nums ${
-                        available === 0 ? 'text-danger' : available <= LOW_STOCK ? 'text-warn' : ''
+                        available === 0 ? 'text-danger' : available <= product.minStock ? 'text-warn' : ''
                       }`}
                     >
                       {available}

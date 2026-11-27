@@ -2,7 +2,7 @@ import { Package } from 'lucide-react'
 import { useEffect } from 'react'
 import type { CSSProperties } from 'react'
 import type { LedColor } from '../domain/types'
-import { LED_COLORS } from '../iot/ledTransport'
+import { LED_COLORS } from '../iot/device'
 
 export function useSurface(surface: 'shop' | 'admin', title: string) {
   useEffect(() => {

@@ -1,38 +1,48 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { seedState } from '../domain/seed'
-import { availableQty, ledPhase } from '../domain/types'
-import type { OrderRequest, WarehouseState } from '../domain/types'
-import type { DeviceEvent, LedCommand, LedTransport } from '../iot/ledTransport'
+import { availableQty, ledPhase, lineAwaitingQr } from '../domain/types'
+import type { LedColor, OrderRequest, WarehouseState } from '../domain/types'
+import { ledColorFor } from '../iot/device'
+import type { NicheFlags } from '../iot/device'
 import { createWarehouse } from './warehouse'
 
-function fakeTransport() {
-  const sent: LedCommand[] = []
-  let listener: (event: DeviceEvent) => void = () => {}
-  const transport: LedTransport = {
-    kind: 'simulado',
-    send: (command) => sent.push(command),
-    onEvent(next) {
-      listener = next
-      return () => {}
-    },
-    close() {},
-  }
-  const ackAll = () => {
-    while (sent.length) {
-      const command = sent.shift()!
-      listener({ type: 'ack', commandId: command.id, bin: command.bin, color: command.color })
-    }
-  }
-  return { transport, sent, ackAll, emit: (event: DeviceEvent) => listener(event) }
-}
+let clock = 2_000_000
 
-function emptyWarehouse() {
+/** ESP32 de teste: guarda os sensores e mostra nos LEDs a mesma regra do firmware. */
+function setupWarehouse() {
+  clock = 2_000_000
   const initial: WarehouseState = seedState(1_000_000)
   initial.orders = []
-  const device = fakeTransport()
-  const warehouse = createWarehouse({ initial, transport: device.transport, onChange: () => {}, now: () => 2_000_000 })
-  device.emit({ type: 'online' })
-  return { warehouse, device, state: () => warehouse.state() }
+  const warehouse = createWarehouse({ initial, onChange: () => {}, now: () => clock })
+  const sensors = Array.from({ length: 9 }, () => true)
+  let flags: NicheFlags[] = warehouse.flags()
+
+  /** Uma sincronização: o ESP32 manda sensores e LEDs e recebe as ordens novas. */
+  function sync() {
+    clock += 500
+    const shown = sensors.map((sensor, index) => ledColorFor(sensor, flags[index]))
+    flags = warehouse.deviceSync({ sensors: [...sensors], shown, rssi: -60, uptimeS: 10, freeHeapKb: 180 })
+  }
+  /** Duas sincronizações: a primeira entrega as ordens, a segunda confirma o que o LED mostra. */
+  const settle = () => {
+    sync()
+    sync()
+  }
+  const setSensor = (ledIndex: number, present: boolean) => {
+    sensors[ledIndex] = present
+    sync()
+  }
+
+  sync()
+  return {
+    warehouse,
+    sync,
+    settle,
+    setSensor,
+    state: () => warehouse.state(),
+    product: (id: string) => warehouse.state().products.find((candidate) => candidate.id === id)!,
+    led: (binId: string) => warehouse.state().leds[binId],
+  }
 }
 
 const ADDRESS = { name: 'Ana', cep: '01000-000', street: 'Rua A', number: '1', city: 'São Paulo', state: 'SP' }
@@ -42,151 +52,174 @@ const order = (lines: OrderRequest['lines']) => ({
   order: { address: ADDRESS, shipping: 'normal' as const, payment: 'pix' as const, lines },
 })
 
-const TENIS = 'esp-tenis' // Nicho 1, 12 unidades
-const CANECA = 'cas-caneca' // Nicho 4
+const camera = (code: string, mode: 'entrada' | 'saida') => ({ type: 'camera/read' as const, code, mode })
+
+const TENIS = 'esp-tenis' // A1 (N1, LED 0), 12 unidades, mínimo 2
+const BRINCO = 'mod-brinco' // C1 (N7, LED 6), 3 unidades, mínimo 2
 const FONE = 'ele-fone' // sem nicho
 
 describe('prateleira', () => {
-  it('tem 9 nichos, cada um com um LED próprio', () => {
-    const { state } = emptyWarehouse()
-    expect(state().bins).toHaveLength(9)
+  it('tem 9 nichos, de A1 a C3, cada um com seu LED', () => {
+    const { state } = setupWarehouse()
+    expect(state().bins.map((bin) => bin.code)).toEqual(['A1', 'A2', 'A3', 'B1', 'B2', 'B3', 'C1', 'C2', 'C3'])
     expect(new Set(state().bins.map((bin) => bin.ledIndex)).size).toBe(9)
+  })
+
+  it('a regra das cores é vermelho > verde > azul', () => {
+    const all: NicheFlags = { coleta: true, minimo: true }
+    expect(ledColorFor(false, all)).toBe<LedColor>('vermelho')
+    expect(ledColorFor(true, all)).toBe<LedColor>('verde')
+    expect(ledColorFor(true, { coleta: false, minimo: true })).toBe<LedColor>('azul')
+    expect(ledColorFor(null, { coleta: false, minimo: false })).toBeNull()
   })
 })
 
 describe('fluxo do pedido', () => {
-  let setup: ReturnType<typeof emptyWarehouse>
-  const stock = (id: string) => setup.state().products.find((product) => product.id === id)!
+  let t: ReturnType<typeof setupWarehouse>
 
   beforeEach(() => {
-    setup = emptyWarehouse()
+    t = setupWarehouse()
   })
 
-  it('o primeiro pedido acende verde, e o LED só conta depois da confirmação do dispositivo', () => {
-    expect(setup.warehouse.handle(order([{ productId: TENIS, qty: 1 }])).ok).toBe(true)
-    expect(setup.device.sent).toMatchObject([{ bin: 'N1', led: 0, action: 'on', color: 'verde' }])
-    expect(ledPhase(setup.state().leds.N1)).toBe('pending')
+  it('a compra acende o verde, que só conta como aceso depois que o ESP32 confirma', () => {
+    expect(t.warehouse.handle(order([{ productId: TENIS, qty: 1 }])).ok).toBe(true)
+    expect(t.warehouse.flags()[0]).toEqual({ coleta: true, minimo: false })
+    expect(ledPhase(t.led('N1'))).toBe('pending')
 
-    setup.device.ackAll()
-    expect(ledPhase(setup.state().leds.N1)).toBe('on')
+    t.settle()
+    expect(t.led('N1').confirmed).toBe('verde')
+    expect(ledPhase(t.led('N1'))).toBe('on')
   })
 
-  it('a compra só reserva: a baixa no estoque físico acontece na retirada', () => {
-    setup.warehouse.handle(order([{ productId: TENIS, qty: 2 }]))
-    expect(stock(TENIS).stock).toBe(12)
-    expect(availableQty(stock(TENIS), setup.state().orders)).toBe(10)
+  it('o item sai do nicho: o verde apaga, mas o pedido só conclui com o QR da saída', () => {
+    t.warehouse.handle(order([{ productId: TENIS, qty: 1 }]))
+    t.settle()
+    t.setSensor(0, false)
+    const line = t.state().orders[0].lines[0]
+    expect(lineAwaitingQr(line)).toBe(true)
+    expect(t.warehouse.flags()[0].coleta).toBe(false)
+    expect(t.state().orders[0].status).toBe('separando')
 
-    setup.device.ackAll()
-    setup.device.emit({ type: 'pick', bin: 'N1' })
-    expect(stock(TENIS).stock).toBe(11)
-    expect(setup.state().movements.at(-1)).toMatchObject({ type: 'saida', productId: TENIS, qty: 1 })
+    t.setSensor(0, true) // repôs o item: o verde não volta
+    t.settle()
+    expect(t.led('N1').confirmed).not.toBe('verde')
+
+    expect(t.warehouse.handle(camera('ESP-TENIS', 'saida'))).toMatchObject({ ok: true })
+    expect(t.state().orders[0].status).toBe('concluido')
   })
 
-  it('o sensor apaga o LED sem novo comando e conclui o pedido sozinho', () => {
-    setup.warehouse.handle(order([{ productId: TENIS, qty: 1 }]))
-    setup.device.ackAll()
-    setup.device.emit({ type: 'pick', bin: 'N1' })
-
-    expect(setup.device.sent).toHaveLength(0)
-    expect(ledPhase(setup.state().leds.N1)).toBe('off')
-    expect(setup.state().orders[0]).toMatchObject({ status: 'concluido' })
+  it('nicho vazio fica vermelho e zera o estoque; a loja passa a mostrar esgotado', () => {
+    t.setSensor(0, false)
+    t.settle()
+    expect(t.led('N1').confirmed).toBe('vermelho')
+    expect(t.product(TENIS).stock).toBe(0)
+    expect(availableQty(t.product(TENIS), t.state().orders)).toBe(0)
+    expect(t.warehouse.handle(order([{ productId: TENIS, qty: 1 }]))).toMatchObject({ ok: false })
   })
 
-  it('com 2 unidades, o LED acende de novo até a última retirada', () => {
-    setup.warehouse.handle(order([{ productId: TENIS, qty: 2 }]))
-    setup.device.ackAll()
-    setup.device.emit({ type: 'pick', bin: 'N1' })
-
-    expect(setup.state().orders[0].status).toBe('separando')
-    expect(setup.device.sent).toMatchObject([{ bin: 'N1', action: 'on' }])
-    setup.device.ackAll()
-
-    setup.device.emit({ type: 'pick', bin: 'N1' })
-    expect(setup.state().orders[0].status).toBe('concluido')
-    expect(stock(TENIS).stock).toBe(10)
+  it('o vermelho ganha do verde quando a última unidade sai do nicho', () => {
+    t.warehouse.handle(order([{ productId: TENIS, qty: 1 }]))
+    t.settle()
+    t.setSensor(0, false)
+    t.settle()
+    expect(t.led('N1').confirmed).toBe('vermelho')
+    expect(t.state().orders[0].status).toBe('separando')
   })
 
-  it('sensor acionado com o LED apagado não mexe no estoque nem no pedido', () => {
-    setup.device.emit({ type: 'pick', bin: 'N1' })
-    expect(stock(TENIS).stock).toBe(12)
+  it('a compra só reserva: o estoque baixa no QR da saída', () => {
+    t.warehouse.handle(order([{ productId: TENIS, qty: 2 }]))
+    expect(t.product(TENIS).stock).toBe(12)
+    expect(availableQty(t.product(TENIS), t.state().orders)).toBe(10)
 
-    setup.warehouse.handle(order([{ productId: TENIS, qty: 1 }]))
-    setup.device.emit({ type: 'pick', bin: 'N1' }) // comando enviado, ainda sem confirmação
-    expect(setup.state().orders[0].status).toBe('separando')
-    expect(stock(TENIS).stock).toBe(12)
+    t.warehouse.handle(camera('ESP-TENIS', 'saida'))
+    expect(t.product(TENIS).stock).toBe(11)
+    expect(t.state().orders[0].status).toBe('separando')
+    expect(t.warehouse.flags()[0].coleta).toBe(true) // falta 1 unidade: continua verde
+
+    clock += 5000
+    t.warehouse.handle(camera('ESP-TENIS', 'saida'))
+    expect(t.product(TENIS).stock).toBe(10)
+    expect(t.state().orders[0].status).toBe('concluido')
+    expect(t.warehouse.flags()[0].coleta).toBe(false)
+  })
+
+  it('o estoque no mínimo acende o azul', () => {
+    expect(t.warehouse.flags()[6].minimo).toBe(false) // brinco: 3, mínimo 2
+    t.warehouse.handle(order([{ productId: BRINCO, qty: 1 }]))
+    t.warehouse.handle(camera('MOD-BRINCO', 'saida'))
+    expect(t.product(BRINCO).stock).toBe(2)
+    t.settle()
+    expect(t.led('N7').confirmed).toBe('azul')
   })
 
   it('recusa quantidade acima do disponível, contando o que já está reservado', () => {
-    setup.warehouse.handle(order([{ productId: TENIS, qty: 10 }]))
-    const result = setup.warehouse.handle(order([{ productId: TENIS, qty: 3 }]))
-    expect(result).toMatchObject({ ok: false })
-    expect(setup.state().orders).toHaveLength(1)
+    t.warehouse.handle(order([{ productId: TENIS, qty: 10 }]))
+    expect(t.warehouse.handle(order([{ productId: TENIS, qty: 3 }]))).toMatchObject({ ok: false })
+    expect(t.state().orders).toHaveLength(1)
   })
 
-  it('dois pedidos no mesmo nicho entram em fila, cada um com sua cor', () => {
-    setup.warehouse.handle(order([{ productId: TENIS, qty: 1 }]))
-    setup.warehouse.handle(order([{ productId: TENIS, qty: 1 }]))
-    setup.device.ackAll()
-    expect(setup.state().leds.N1.confirmed).toBe('verde')
-    expect(setup.state().orders[1].color).toBe('azul')
+  it('com o ESP32 fora do ar os LEDs ficam sem confirmação, e voltam quando ele sincroniza', () => {
+    t.warehouse.handle(order([{ productId: TENIS, qty: 1 }]))
+    t.settle()
+    t.warehouse.deviceOffline()
+    expect(t.state().device.online).toBe(false)
+    expect(ledPhase(t.led('N1'))).toBe('pending')
 
-    setup.device.emit({ type: 'pick', bin: 'N1' })
-    setup.device.ackAll()
-    expect(setup.state().leds.N1).toMatchObject({ confirmed: 'azul', orderId: setup.state().orders[1].id })
-  })
-
-  it('com o ESP32 fora do ar nada é enviado, e os LEDs são refeitos quando ele volta', () => {
-    setup.warehouse.handle(order([{ productId: TENIS, qty: 1 }]))
-    setup.device.ackAll()
-    setup.device.emit({ type: 'offline' })
-    expect(ledPhase(setup.state().leds.N1)).toBe('pending')
-
-    setup.warehouse.handle(order([{ productId: CANECA, qty: 1 }]))
-    expect(setup.device.sent).toHaveLength(0)
-
-    setup.device.emit({ type: 'online' })
-    expect(setup.device.sent.map((command) => command.bin).sort()).toEqual(['N1', 'N4'])
+    t.settle()
+    expect(t.state().device.online).toBe(true)
+    expect(ledPhase(t.led('N1'))).toBe('on')
   })
 
   it('produto sem nicho não acende LED e é separado manualmente', () => {
-    setup.warehouse.handle(order([{ productId: FONE, qty: 2 }]))
-    expect(setup.device.sent).toHaveLength(0)
+    t.warehouse.handle(order([{ productId: FONE, qty: 2 }]))
+    expect(t.warehouse.flags().some((flag) => flag.coleta)).toBe(false)
 
-    const id = setup.state().orders[0].id
-    expect(setup.warehouse.handle({ type: 'order/pickManual', orderId: id, productId: FONE }).ok).toBe(true)
-    expect(setup.state().orders[0].status).toBe('concluido')
-    expect(stock(FONE).stock).toBe(20)
+    const id = t.state().orders[0].id
+    expect(t.warehouse.handle({ type: 'order/pickManual', orderId: id, productId: FONE }).ok).toBe(true)
+    expect(t.state().orders[0].status).toBe('concluido')
+    expect(t.product(FONE).stock).toBe(20)
+  })
+})
+
+describe('câmera', () => {
+  it('em entrada, cada QR soma 1; o mesmo código seguido é ignorado por 3 s', () => {
+    const t = setupWarehouse()
+    expect(t.warehouse.handle(camera('ESP-TENIS', 'entrada'))).toMatchObject({ ok: true })
+    expect(t.product(TENIS).stock).toBe(13)
+    t.warehouse.handle(camera('ESP-TENIS', 'entrada'))
+    expect(t.product(TENIS).stock).toBe(13)
+    clock += 3500
+    t.warehouse.handle(camera('ESP-TENIS', 'entrada'))
+    expect(t.product(TENIS).stock).toBe(14)
+    expect(t.state().movements.at(-1)).toMatchObject({ type: 'entrada', origin: 'Câmera (entrada)' })
+  })
+
+  it('em saída sem pedido, tira 1 do estoque; código desconhecido não altera nada', () => {
+    const t = setupWarehouse()
+    t.warehouse.handle(camera('ESP-TENIS', 'saida'))
+    expect(t.product(TENIS).stock).toBe(11)
+
+    const total = t.state().movements.length
+    expect(t.warehouse.handle(camera('NAO-EXISTE', 'entrada'))).toMatchObject({ ok: false })
+    expect(t.state().movements).toHaveLength(total)
   })
 })
 
 describe('nichos, estoque e produtos', () => {
   it('trocar o produto de um nicho leva junto o que ainda não foi separado', () => {
-    const { warehouse, device, state } = emptyWarehouse()
+    const { warehouse, state } = setupWarehouse()
     warehouse.handle(order([{ productId: FONE, qty: 1 }]))
-    expect(device.sent).toHaveLength(0)
-
     warehouse.handle({ type: 'niche/assign', binId: 'N1', productId: FONE })
     expect(state().products.find((p) => p.id === FONE)?.binId).toBe('N1')
     expect(state().products.find((p) => p.id === TENIS)?.binId).toBeNull()
-    expect(device.sent).toMatchObject([{ bin: 'N1', action: 'on' }])
+    expect(warehouse.flags()[0].coleta).toBe(true)
   })
 
-  it('a leitura da ESP32-CAM registra uma entrada; código desconhecido não altera nada', () => {
-    const { device, state } = emptyWarehouse()
-    device.emit({ type: 'camera', code: 'ESP-TENIS' })
-    expect(state().products.find((p) => p.id === TENIS)?.stock).toBe(13)
-    expect(state().movements.at(-1)).toMatchObject({ type: 'entrada', origin: 'ESP32-CAM' })
-
-    const total = state().movements.length
-    device.emit({ type: 'camera', code: 'NAO-EXISTE' })
-    expect(state().movements).toHaveLength(total)
-  })
-
-  it('não deixa dois produtos no mesmo nicho nem excluir produto em separação', () => {
-    const { warehouse, state } = emptyWarehouse()
+  it('não deixa dois produtos no mesmo nicho, estoque mínimo negativo nem excluir produto em separação', () => {
+    const { warehouse, state } = setupWarehouse()
     const tenis = state().products.find((p) => p.id === TENIS)!
-
     expect(warehouse.handle({ type: 'product/save', product: { ...tenis, binId: 'N4' } })).toMatchObject({ ok: false })
+    expect(warehouse.handle({ type: 'product/save', product: { ...tenis, minStock: -1 } })).toMatchObject({ ok: false })
 
     warehouse.handle(order([{ productId: TENIS, qty: 1 }]))
     expect(warehouse.handle({ type: 'product/delete', id: TENIS })).toMatchObject({ ok: false })

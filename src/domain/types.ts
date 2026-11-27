@@ -1,4 +1,10 @@
-export type LedColor = 'verde' | 'azul' | 'ciano' | 'magenta'
+/**
+ * Cores do LED de cada nicho, em ordem de prioridade (regra do grupo, 2026-11-27):
+ * vermelho = o sensor não vê produto (sem estoque), verde = coleta pendente, azul = estoque no mínimo.
+ */
+export type LedColor = 'vermelho' | 'verde' | 'azul'
+
+export type CameraMode = 'entrada' | 'saida'
 
 export const CATEGORIES = ['Eletrônicos', 'Casa e Móveis', 'Moda e Acessórios', 'Beleza', 'Esportes'] as const
 export type Category = (typeof CATEGORIES)[number]
@@ -15,6 +21,8 @@ export interface Product {
   priceCents: number
   listPriceCents: number | null
   stock: number
+  /** Estoque mínimo: com o estoque neste valor ou abaixo, o LED do nicho fica azul. */
+  minStock: number
   binId: string | null
   image: string
   rating: number
@@ -24,23 +32,30 @@ export interface Product {
 
 export type ProductDraft = Pick<
   Product,
-  'sku' | 'title' | 'description' | 'category' | 'priceCents' | 'listPriceCents' | 'stock' | 'binId' | 'image'
+  'sku' | 'title' | 'description' | 'category' | 'priceCents' | 'listPriceCents' | 'stock' | 'minStock' | 'binId' | 'image'
 > & { id?: string }
 
 export interface Bin {
   id: string
+  /** Nome do nicho na maquete: A1 a C3. Visto de frente, o A1 fica em cima à direita. */
+  code: string
   number: number
+  /** Posição do LED na corrente: A1 = 0 ... C3 = 8. É também a posição do sensor no ESP32. */
   ledIndex: number
 }
 
 export interface BinLed {
+  /** Cor que o nicho deve mostrar pela regra. */
   desired: LedColor | null
+  /** Cor que o ESP32 informou estar mostrando (null com ele offline ou com o LED apagado). */
   confirmed: LedColor | null
+  /** Pedido aguardando coleta neste nicho. */
   orderId: string | null
   lastOrderId: string | null
-  inFlight: string | null
-  sentAt: number | null
-  confirmedAt: number | null
+  /** Último estado do sensor: true = tem produto, false = vazio, null = desconhecido. */
+  sensor: boolean | null
+  sensorAt: number | null
+  /** Quando o sensor viu o item de um pedido sair do nicho. */
   lastPickAt: number | null
 }
 
@@ -73,6 +88,8 @@ export interface OrderLine {
   pickedQty: number
   unitPriceCents: number
   pickedAt: number | null
+  /** O sensor viu o item sair do nicho; a baixa só acontece com o QR lido na saída. */
+  removedAt: number | null
 }
 
 export type OrderStatus = 'separando' | 'concluido'
@@ -103,18 +120,26 @@ export interface Movement {
   origin: string
 }
 
+export interface CameraRead {
+  code: string
+  at: number
+  mode: CameraMode
+  ok: boolean
+  message: string
+}
+
 export interface Device {
   id: string
   online: boolean
   rssi: number | null
   uptimeS: number | null
   freeHeapKb: number | null
-  lastLatencyMs: number | null
-  lastCameraRead: { code: string; at: number } | null
-  transport: 'simulado' | 'mqtt'
+  lastSeenAt: number | null
+  lastCameraRead: CameraRead | null
+  transport: 'simulado' | 'wifi'
 }
 
-export type LogKind = 'http' | 'publish' | 'ack' | 'sensor' | 'camera' | 'device' | 'order'
+export type LogKind = 'http' | 'led' | 'sensor' | 'camera' | 'device' | 'order'
 
 export interface LogEntry {
   id: number
@@ -152,14 +177,23 @@ export type Action =
   | { type: 'product/delete'; id: string }
   | { type: 'niche/assign'; binId: string; productId: string | null }
   | { type: 'stock/entry'; productId: string; qty: number }
+  /** QR lido na câmera: em "entrada" soma 1 ao estoque; em "saida" tira 1 e conclui a coleta pendente. */
+  | { type: 'camera/read'; code: string; mode: CameraMode }
+  /** Só na simulação: tira ou põe o produto do nicho. */
   | { type: 'device/sensor'; binId: string }
-  | { type: 'device/camera'; code: string }
+  /** Só na simulação: liga ou desliga o ESP32. */
   | { type: 'device/power'; on: boolean }
   | { type: 'demo/reset' }
 
-export type ActionResult = { ok: true; orderId?: string } | { ok: false; error: string }
+export type ActionResult = { ok: true; orderId?: string; message?: string } | { ok: false; error: string }
 
-export const nicheLabel = (bin: Bin) => `Nicho ${bin.number}`
+/** Ações que a loja pode fazer sem a senha do painel. */
+export const PUBLIC_ACTIONS: Action['type'][] = ['order/create']
+
+export const nicheLabel = (bin: Bin) => bin.code
+
+/** O item saiu do nicho, mas o QR da saída ainda não foi lido. */
+export const lineAwaitingQr = (line: OrderLine) => line.removedAt !== null && lineOpenQty(line) > 0
 
 export const lineOpenQty = (line: OrderLine) => line.qty - line.pickedQty
 
