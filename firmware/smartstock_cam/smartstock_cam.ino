@@ -10,13 +10,21 @@
 // (é uma cópia do firmware/smartstock_esp32_wifi/segredos.h). Ele não vai para o GitHub.
 
 #include "esp_camera.h"
+#include <esp_wifi.h>
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
-#include <WiFiMulti.h>
 #include "segredos.h"
+
+// O que a busca encontrou de cada rede do segredos.h: canal e endereço (BSSID) do roteador.
+struct RedeAchada {
+  bool achou;
+  int canal;
+  int rssi;
+  uint8_t bssid[6];
+};
 
 // Pinos da AI Thinker ESP32-CAM (os mesmos do exemplo CameraWebServer).
 #define PWDN_GPIO_NUM 32
@@ -46,7 +54,6 @@ const int QUALIDADE_JPEG = 12;  // 10 = melhor e mais pesada; 20 = pior e mais l
 const unsigned long AVISO_MS = 15000;
 
 WebServer servidor(80);
-WiFiMulti redes;
 bool cameraOk = false;
 unsigned long fotos = 0;
 
@@ -123,6 +130,9 @@ void tirarFoto() {
     return;
   }
   fotos++;
+  // Sem isto, a rede segura cada pedacinho da foto esperando confirmação (algoritmo de Nagle)
+  // e uma foto de 25 KB demorava de 4 a 7 segundos.
+  servidor.client().setNoDelay(true);
   cabecalhosLiberados();
   servidor.sendHeader("Cache-Control", "no-store");
   servidor.setContentLength(foto->len);
@@ -159,11 +169,79 @@ void tarefaAviso(void*) {
   }
 }
 
+const char* motivoWifi(wl_status_t s) {
+  if (s == WL_NO_SSID_AVAIL) return "rede nao encontrada";
+  if (s == WL_CONNECT_FAILED) return "senha recusada";
+  if (s == WL_CONNECTION_LOST) return "conexao perdida";
+  if (s == WL_DISCONNECTED) return "sem resposta da rede";
+  return "nao conectou";
+}
+
+// Último motivo de desconexão informado pelo Wi-Fi (código do ESP-IDF), para o diagnóstico.
+volatile int ultimoMotivo = 0;
+
+// Busca passiva e demorada (400 ms por canal). A busca rápida que o WiFi.begin() faz sozinho
+// não enxergava o roteador de casa (sinal fraco), embora ele estivesse lá.
+void procurarRedes(RedeAchada& r1, RedeAchada& r2) {
+  r1.achou = r2.achou = false;
+  WiFi.disconnect();
+  delay(100);
+  int n = WiFi.scanNetworks(false, true, true, 400);
+  for (int i = 0; i < n; i++) {
+    String nome = WiFi.SSID(i);
+    RedeAchada* alvo = nullptr;
+    if (strlen(WIFI_NOME) > 0 && nome == WIFI_NOME) alvo = &r1;
+    else if (strlen(WIFI2_NOME) > 0 && nome == WIFI2_NOME) alvo = &r2;
+    if (!alvo || (alvo->achou && alvo->rssi >= WiFi.RSSI(i))) continue;
+    alvo->achou = true;
+    alvo->canal = WiFi.channel(i);
+    alvo->rssi = WiFi.RSSI(i);
+    memcpy(alvo->bssid, WiFi.BSSID(i), 6);
+  }
+  if (!r1.achou && !r2.achou) {
+    Serial.printf("Nenhuma rede do segredos.h apareceu na busca. A camera enxerga %d redes:", n);
+    for (int i = 0; i < n; i++) Serial.printf(" [canal %d, %d dBm]", WiFi.channel(i), WiFi.RSSI(i));
+    Serial.println();
+  }
+  WiFi.scanDelete();
+}
+
+// Conecta numa rede. Com o canal e o endereço do roteador, vai direto nele, sem nova busca.
+bool tentarRede(int numero, const char* nome, const char* senha, const RedeAchada& rede) {
+  if (strlen(nome) == 0) return false;
+  WiFi.disconnect();
+  delay(100);
+  ultimoMotivo = 0;
+  if (rede.achou) {
+    Serial.printf("Rede %d encontrada (canal %d, %d dBm). Conectando...\n", numero, rede.canal, rede.rssi);
+    WiFi.begin(nome, senha, rede.canal, rede.bssid);
+  } else {
+    WiFi.begin(nome, senha);
+  }
+  unsigned long inicio = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - inicio < 15000) delay(250);
+  if (WiFi.status() == WL_CONNECTED) return true;
+  Serial.printf("Rede %d: %s (codigo %d)\n", numero, motivoWifi(WiFi.status()), ultimoMotivo);
+  return false;
+}
+
 void conectarWifi() {
   Serial.println("Procurando o Wi-Fi...");
-  while (redes.run(10000) != WL_CONNECTED) {
-    Serial.println("Nenhuma rede do segredos.h por perto. No iPhone, ligue Maximizar Compatibilidade. Tentando de novo...");
+  while (true) {
+    RedeAchada r1, r2;
+    procurarRedes(r1, r2);
+    // Primeiro as redes que apareceram na busca; se nenhuma apareceu, tenta mesmo assim.
+    bool conectou = (r1.achou && tentarRede(1, WIFI_NOME, WIFI_SENHA, r1)) ||
+                    (r2.achou && tentarRede(2, WIFI2_NOME, WIFI2_SENHA, r2)) ||
+                    (!r1.achou && !r2.achou &&
+                     (tentarRede(1, WIFI_NOME, WIFI_SENHA, r1) || tentarRede(2, WIFI2_NOME, WIFI2_SENHA, r2)));
+    if (conectou) break;
+    Serial.println("Nenhuma rede do segredos.h conectou. No iPhone, ligue Maximizar Compatibilidade. Tentando de novo...");
   }
+  // Economia de energia desligada depois de conectar: com ela ligada, o roteador entrega os pacotes
+  // em lotes e cada foto levava de 4 a 7 segundos.
+  WiFi.setSleep(false);
+  esp_wifi_set_ps(WIFI_PS_NONE);
   digitalWrite(LED_STATUS, LOW);
   Serial.printf("Wi-Fi conectado em \"%s\" (%d dBm)\n", WiFi.SSID().c_str(), WiFi.RSSI());
   Serial.printf("Camera pronta em http://%s  (ou http://%s.local)\n", WiFi.localIP().toString().c_str(), NOME_NA_REDE);
@@ -182,10 +260,14 @@ void setup() {
 
   cameraOk = iniciarCamera();
 
+  WiFi.persistent(false);  // não guarda a rede na memória: quem decide a rede é o segredos.h
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // responde mais rápido
-  redes.addAP(WIFI_NOME, WIFI_SENHA);
-  if (strlen(WIFI2_NOME) > 0) redes.addAP(WIFI2_NOME, WIFI2_SENHA);
+  // Brasil: canais 1 a 13. Sem isto, o ESP32 só procura do 1 ao 11 e não acha roteador nos canais 12 e 13.
+  esp_wifi_set_country_code("BR", true);
+  WiFi.setAutoReconnect(false);  // a reconexão é feita no loop(), tentando as duas redes
+  WiFi.setMinSecurity(WIFI_AUTH_OPEN);  // aceita roteador com segurança antiga (WPA) também
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { ultimoMotivo = info.wifi_sta_disconnected.reason; },
+               ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   conectarWifi();
 
   servidor.on("/", HTTP_GET, paginaInicial);
