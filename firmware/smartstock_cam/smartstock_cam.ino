@@ -10,7 +10,7 @@
 // (é uma cópia do firmware/smartstock_esp32_wifi/segredos.h). Ele não vai para o GitHub.
 
 #include "esp_camera.h"
-#include <ArduinoOTA.h>
+#include <HTTPUpdateServer.h>
 #include <Preferences.h>
 #include <esp_wifi.h>
 #include <ESPmDNS.h>
@@ -63,6 +63,7 @@ Preferences memoria;
 const unsigned long AVISO_MS = 15000;
 
 WebServer servidor(80);
+HTTPUpdateServer atualizador;  // novo programa pelo Wi-Fi: POST em /atualizar (usuário smartstock, senha = DEVICE_TOKEN)
 // Hora (millis) do último aviso aceito pelo servidor. Se o aviso travar, o loop() reinicia a câmera.
 volatile unsigned long ultimoAvisoOk = 0;
 const unsigned long AVISO_TRAVADO_MS = 180000;  // 3 minutos sem conseguir avisar
@@ -386,14 +387,8 @@ void setup() {
   servidor.on("/ajuste", HTTP_GET, paginaAjuste);
   servidor.on("/ajuste", HTTP_OPTIONS, responderPreflight);
 
-  // Atualização do programa pelo Wi-Fi (espota, porta 3232), protegida pela mesma chave do servidor.
-  ArduinoOTA.setHostname(NOME_NA_REDE);
-  ArduinoOTA.setPassword(DEVICE_TOKEN);
-  ArduinoOTA.setMdnsEnabled(false);  // o mDNS já é cuidado pelo conectarWifi()
-  ArduinoOTA.onStart([]() { Serial.println("Atualizando o programa pelo Wi-Fi..."); });
-  ArduinoOTA.onEnd([]() { Serial.println("Atualizacao recebida. Reiniciando."); });
-  ArduinoOTA.onError([](ota_error_t e) { Serial.printf("Atualizacao falhou (erro %u)\n", e); });
-  ArduinoOTA.begin();
+  // Atualização do programa pelo Wi-Fi, pelo próprio servidor web (o espota esbarra no firewall do Windows).
+  atualizador.setup(&servidor, "/atualizar", "smartstock", DEVICE_TOKEN);
   servidor.begin();
 
   xTaskCreatePinnedToCore(tarefaAviso, "aviso", 10240, nullptr, 1, nullptr, 0);
@@ -412,6 +407,5 @@ void loop() {
     ESP.restart();
   }
   servidor.handleClient();
-  ArduinoOTA.handle();
   delay(2);
 }
