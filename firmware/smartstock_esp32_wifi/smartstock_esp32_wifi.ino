@@ -29,7 +29,7 @@ const char* NOMES[NICHOS] = {"A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3
 // Montagem real do grupo. Visto de frente, o A1 fica em cima à direita.
 const int PINOS_SENSOR[NICHOS] = {27, 18, 19, 25, 26, 32, 33, 21, 22};
 const int PINO_LEDS = 23;   // DI do LED A1; os outros vêm em corrente: A1 = LED 0 ... C3 = LED 8
-const uint8_t BRILHO = 60;  // 0 a 255
+const uint8_t BRILHO = 255;  // 0 a 255 (máximo). Cada nicho acende uma cor pura, ~20 mA por LED: cabe na USB
 
 // HW-201: a saída vai para LOW quando há algo na frente dele.
 const bool DETECTA_EM_LOW = true;
