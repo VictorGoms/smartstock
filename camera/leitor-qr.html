@@ -306,7 +306,8 @@ function codigoLido(codigo) {
 async function lerUmaFoto() {
   if (!rodando) return;
   const controle = new AbortController();
-  const limite = setTimeout(() => controle.abort(), 6000);
+  // 15 s: com o sinal fraco da CAM, cada foto chega a levar 5 s ou mais (Wi-Fi para Wi-Fi é mais lento).
+  const limite = setTimeout(() => controle.abort(), 15000);
   try {
     if (!ipCamera) {
       status('', 'Procurando a câmera...');

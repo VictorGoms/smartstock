@@ -50,10 +50,13 @@ const int LED_STATUS = 33;  // o LED vermelho pequeno de trás: aceso = Wi-Fi co
 const char* NOME_NA_REDE = "smartstock-cam";
 // VGA (640x480) basta para ler uma etiqueta a 15-30 cm e deixa cada foto leve.
 const framesize_t TAMANHO_FOTO = FRAMESIZE_VGA;
-const int QUALIDADE_JPEG = 12;  // 10 = melhor e mais pesada; 20 = pior e mais leve
+const int QUALIDADE_JPEG = 18;  // 10 = melhor e mais pesada; 20 = pior e mais leve (18: foto menor, QR ainda nítido)
 const unsigned long AVISO_MS = 15000;
 
 WebServer servidor(80);
+// Hora (millis) do último aviso aceito pelo servidor. Se o aviso travar, o loop() reinicia a câmera.
+volatile unsigned long ultimoAvisoOk = 0;
+const unsigned long AVISO_TRAVADO_MS = 180000;  // 3 minutos sem conseguir avisar
 bool cameraOk = false;
 unsigned long fotos = 0;
 
@@ -153,13 +156,18 @@ void tarefaAviso(void*) {
     if (WiFi.status() == WL_CONNECTED) {
       WiFiClientSecure cliente;
       cliente.setInsecure();  // trabalho acadêmico: não confere o certificado do servidor
+      cliente.setHandshakeTimeout(15);  // segundos: com sinal fraco, o aviso chegou a travar aqui
       HTTPClient http;
-      http.setTimeout(6000);
+      http.setConnectTimeout(8000);
+      http.setTimeout(8000);
       String url = String(SERVIDOR_URL) + "/api/camera/ping?t=" + DEVICE_TOKEN + "&ip=" + WiFi.localIP().toString() +
                    "&rssi=" + WiFi.RSSI();
       if (http.begin(cliente, url)) {
         int codigo = http.GET();
-        if (codigo == 200) Serial.println("Servidor avisado do IP");
+        if (codigo == 200) {
+          ultimoAvisoOk = millis();
+          Serial.println("Servidor avisado do IP");
+        }
         else if (codigo == 401) Serial.println("Servidor recusou a chave: confira DEVICE_TOKEN no segredos.h");
         else Serial.printf("Servidor nao respondeu ao aviso (codigo %d)\n", codigo);
         http.end();
@@ -242,6 +250,7 @@ void conectarWifi() {
   // em lotes e cada foto levava de 4 a 7 segundos.
   WiFi.setSleep(false);
   esp_wifi_set_ps(WIFI_PS_NONE);
+  ultimoAvisoOk = millis();  // conta os 3 minutos a partir da conexão
   digitalWrite(LED_STATUS, LOW);
   Serial.printf("Wi-Fi conectado em \"%s\" (%d dBm)\n", WiFi.SSID().c_str(), WiFi.RSSI());
   Serial.printf("Camera pronta em http://%s  (ou http://%s.local)\n", WiFi.localIP().toString().c_str(), NOME_NA_REDE);
@@ -283,6 +292,12 @@ void loop() {
     digitalWrite(LED_STATUS, HIGH);
     Serial.println("Wi-Fi caiu.");
     conectarWifi();
+  }
+  // Já aconteceu: com o sinal fraco, o aviso ao servidor travou e o painel ficou sem saber da câmera.
+  if (WiFi.status() == WL_CONNECTED && millis() - ultimoAvisoOk > AVISO_TRAVADO_MS) {
+    Serial.println("Faz 3 minutos que o servidor nao recebe o aviso. Reiniciando a camera...");
+    delay(200);
+    ESP.restart();
   }
   servidor.handleClient();
   delay(2);
