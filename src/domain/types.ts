@@ -128,6 +128,19 @@ export interface CameraRead {
   message: string
 }
 
+/** A ESP32-CAM avisa o servidor de tempos em tempos qual é o IP dela na rede local. */
+export interface CameraDevice {
+  ip: string
+  rssi: number | null
+  lastSeenAt: number
+}
+
+/** A CAM avisa a cada 15 s; sem aviso por este tempo, conta como desligada. */
+export const CAMERA_ONLINE_MS = 40_000
+
+export const cameraOnline = (camera: CameraDevice | null | undefined, at: number) =>
+  Boolean(camera && at - camera.lastSeenAt < CAMERA_ONLINE_MS)
+
 export interface Device {
   id: string
   online: boolean
@@ -136,6 +149,8 @@ export interface Device {
   freeHeapKb: number | null
   lastSeenAt: number | null
   lastCameraRead: CameraRead | null
+  /** Opcional: estados salvos antes da câmera existir não têm o campo. */
+  camera?: CameraDevice | null
   transport: 'simulado' | 'wifi'
 }
 

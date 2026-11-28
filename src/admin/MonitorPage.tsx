@@ -5,7 +5,7 @@ import { Link } from 'react-router'
 import { dispatch, useWarehouse } from '../client/warehouseClient'
 import { formatTime, formatUptime } from '../domain/format'
 import { SHELF_COLS, SHELF_MIRRORED } from '../domain/seed'
-import { ledPhase, lineAwaitingQr, lineOpenQty, nicheLabel } from '../domain/types'
+import { cameraOnline, ledPhase, lineAwaitingQr, lineOpenQty, nicheLabel } from '../domain/types'
 import type { Bin, BinLed, LedColor, LedPhase, LogKind, Order, OrderLine, Product, WarehouseState } from '../domain/types'
 import { LED_COLORS } from '../iot/device'
 import { LedDot, ledStyle, ProductImage } from '../ui/common'
@@ -49,6 +49,8 @@ function awaitingQr(state: WarehouseState, binId: string) {
 function DeviceStrip({ state }: { state: WarehouseState }) {
   const { device } = state
   const camera = device.lastCameraRead
+  // O ESP32 manda notícia a cada 5 s, o que já faz esta faixa ser redesenhada.
+  const camOnline = cameraOnline(device.camera, Date.now())
   const facts = [
     { label: 'Dispositivo', value: device.id },
     { label: 'Sinal', value: device.online && device.rssi !== null ? `${device.rssi} dBm` : '—' },
@@ -82,9 +84,14 @@ function DeviceStrip({ state }: { state: WarehouseState }) {
           </button>
         )}
       </div>
-      <p className="flex items-center gap-2 text-sm">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
         <QrCode className="size-4 flex-none text-muted" aria-hidden="true" />
         <span className="text-muted">Câmera:</span>
+        <span className="flex items-center gap-1.5 font-medium">
+          <span className={`size-2 rounded-full ${camOnline ? 'bg-ok' : 'bg-danger'}`} aria-hidden="true" />
+          {camOnline ? `ligada em ${device.camera?.ip}` : device.camera ? 'sem notícia' : 'ainda não avisou o IP'}
+        </span>
+        <span className="text-muted" aria-hidden="true">·</span>
         {camera ? (
           <span className={camera.ok ? '' : 'text-danger'}>
             <span className="tabular-nums">{formatTime(camera.at)}</span> · {camera.mode === 'entrada' ? 'entrada' : 'saída'} ·{' '}

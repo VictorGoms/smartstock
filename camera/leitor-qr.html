@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartStock | Câmera</title>
+<!--
+  Página da câmera do SmartStock. Abra este arquivo no notebook (duplo clique), no Chrome ou no Edge.
+  Ela pede fotos à ESP32-CAM pela rede local, lê o QR code com o jsQR e manda o código ao servidor:
+  em ENTRADA soma 1 ao estoque; em SAÍDA tira 1 e conclui o pedido que espera aquele produto.
+  Precisa ser um arquivo local: um site HTTPS não pode ler a câmera em http://192.168.x.x.
+-->
+<script src="jsQR.js"></script>
+<style>
+  :root {
+    --bg: #f3f4f6; --card: #fff; --text: #16191d; --muted: #59616c; --line: #d9dde3;
+    --entrada: #0d6e38; --entrada-bg: #e3f3e9; --saida: #a8430a; --saida-bg: #fbeee3;
+    --ok: #0d6e38; --ok-bg: #e3f3e9; --err: #b3261e; --err-bg: #fce9e7; --accent: #0b5fcc;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { background: #16191d; color: #fff; padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; }
+  header h1 { margin: 0; font-size: 19px; }
+  .chips { display: flex; gap: 14px; flex-wrap: wrap; font-size: 14px; color: #c9ced6; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #79818c; flex: none; }
+  .dot.ok { background: #35c46f; } .dot.err { background: #f06357; }
+  main { padding: 16px 20px 40px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); max-width: 1280px; margin: 0 auto; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card h2 { margin: 0 0 8px; font-size: 16px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  button { font: inherit; cursor: pointer; }
+  button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  .modo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .modo button { padding: 18px 10px; border-radius: 12px; border: 2px solid var(--line); background: #fff; color: var(--muted);
+    font-size: 24px; font-weight: 800; letter-spacing: .04em; line-height: 1.15; }
+  .modo button small { display: block; font-size: 13px; font-weight: 500; letter-spacing: 0; margin-top: 3px; }
+  .modo button[data-modo=entrada][aria-pressed=true] { background: var(--entrada); border-color: var(--entrada); color: #fff; }
+  .modo button[data-modo=saida][aria-pressed=true] { background: var(--saida); border-color: var(--saida); color: #fff; }
+
+  .result { border-radius: 12px; padding: 18px; min-height: 150px; background: #eceef1; }
+  .result.ok { background: var(--ok-bg); } .result.err { background: var(--err-bg); }
+  .result.flash { animation: flash .7s ease-out; }
+  @keyframes flash { from { box-shadow: 0 0 0 6px currentColor; } to { box-shadow: 0 0 0 0 transparent; } }
+  .result .titulo { font-size: 14px; font-weight: 600; color: var(--muted); }
+  .result.ok .titulo { color: var(--ok); } .result.err .titulo { color: var(--err); }
+  .result .code { font: 800 34px/1.15 ui-monospace, Consolas, monospace; word-break: break-all; margin: 4px 0; }
+  .result .msg { font-size: 18px; }
+
+  .preview-box { position: relative; }
+  .preview { width: 100%; aspect-ratio: 4 / 3; background: #1d2024; border-radius: 12px; object-fit: contain; display: block; }
+  .faixa { position: absolute; left: 10px; top: 10px; padding: 4px 10px; border-radius: 999px; font-size: 14px; font-weight: 700; color: #fff; }
+  .faixa.entrada { background: var(--entrada); } .faixa.saida { background: var(--saida); }
+
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  input[type=text], input[type=password], input[type=url] { font: inherit; padding: 8px 12px; border: 1px solid #b9bfc8; border-radius: 8px; min-width: 0; flex: 1 1 200px; }
+  .btn { padding: 9px 18px; border-radius: 8px; border: 1px solid var(--accent); background: #fff; color: var(--accent); font-weight: 600; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.grande { padding: 12px 22px; font-size: 18px; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .status { padding: 8px 12px; border-radius: 8px; font-size: 14px; background: #eceef1; white-space: pre-line; }
+  .status.ok { background: var(--ok-bg); color: var(--ok); } .status.err { background: var(--err-bg); color: var(--err); }
+  label.campo { display: block; font-size: 14px; font-weight: 600; margin: 10px 0 4px; }
+  details summary { cursor: pointer; font-weight: 600; }
+  ul.log { list-style: none; margin: 0; padding: 0; font-size: 14px; max-height: 260px; overflow: auto; }
+  ul.log li { padding: 6px 0; border-top: 1px solid var(--line); }
+  ul.log li:first-child { border-top: 0; }
+  ul.log time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 700; padding: 0 6px; border-radius: 4px; color: #fff; margin-right: 6px; }
+  .tag.entrada { background: var(--entrada); } .tag.saida { background: var(--saida); }
+  .erro-txt { color: var(--err); }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  kbd { font: 600 12px ui-monospace, Consolas, monospace; border: 1px solid currentColor; border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; color: inherit; background: transparent; white-space: nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SmartStock · Câmera</h1>
+  <div class="chips" aria-live="polite">
+    <span class="chip"><span class="dot" id="dot-servidor"></span><span id="txt-servidor">Servidor: não testado</span></span>
+    <span class="chip"><span class="dot" id="dot-camera"></span><span id="txt-camera">Câmera: parada</span></span>
+  </div>
+</header>
+
+<main>
+  <div class="col">
+    <div class="preview-box">
+      <img class="preview" id="preview" alt="Última foto da câmera">
+      <span class="faixa" id="faixa"></span>
+    </div>
+    <div class="row">
+      <button class="btn primary grande" id="comecar">Começar leitura</button>
+      <button class="btn grande" id="parar" disabled>Parar</button>
+      <span class="muted" id="fotos">Nenhuma foto recebida.</span>
+    </div>
+    <div class="status" id="status">Clique em Começar leitura. Na primeira vez, abra Configurar e coloque a senha do painel.</div>
+
+    <details class="card" id="config">
+      <summary>Configurar</summary>
+      <label class="campo" for="senha">Senha do painel (a mesma do /admin)</label>
+      <input type="password" id="senha" autocomplete="current-password">
+      <label class="campo" for="servidor">Endereço do servidor</label>
+      <input type="url" id="servidor" spellcheck="false">
+      <label class="campo" for="ip">IP da câmera</label>
+      <input type="text" id="ip" spellcheck="false" placeholder="Vazio = automático (a câmera avisa o servidor)">
+      <p class="muted">Deixe o IP vazio: a câmera avisa o servidor sozinha. Só preencha se o automático falhar (o IP aparece no Monitor Serial da câmera).</p>
+      <div class="row">
+        <button class="btn primary" id="salvar">Salvar e testar</button>
+        <span class="muted">Fica salvo só neste navegador.</span>
+      </div>
+    </details>
+  </div>
+
+  <div class="col">
+    <div class="card">
+      <h2 id="modo-titulo">Modo da câmera</h2>
+      <div class="modo" role="group" aria-labelledby="modo-titulo">
+        <button data-modo="entrada" aria-pressed="false">ENTRADA<small>soma 1 ao estoque</small><small>tecla <kbd>E</kbd></small></button>
+        <button data-modo="saida" aria-pressed="false">SAÍDA<small>tira 1 e conclui o pedido</small><small>tecla <kbd>S</kbd></small></button>
+      </div>
+    </div>
+
+    <div class="result" id="result" role="status" aria-live="assertive">
+      <div class="titulo" id="result-titulo">Esperando um QR code</div>
+      <div class="code" id="result-code">—</div>
+      <div class="msg" id="result-msg">Mostre a etiqueta a uns 15 a 30 cm da câmera, parada e com luz batendo nela.</div>
+    </div>
+
+    <div class="card">
+      <h2>Sem câmera? Digite o código</h2>
+      <form class="row" id="manual">
+        <input type="text" id="codigo-manual" placeholder="Ex.: ESP-TENIS" spellcheck="false" autocomplete="off" aria-label="Código do produto">
+        <button class="btn" type="submit">Enviar</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Leituras</h2>
+      <ul class="log" id="log"><li class="muted">Nada lido ainda.</li></ul>
+      <p class="muted">Para ler o mesmo produto de novo, tire a etiqueta da frente da câmera por 3 segundos.
+        Etiquetas para imprimir: <a href="../firmware/testes/teste5_qrcode.html">teste5_qrcode.html</a>.</p>
+    </div>
+  </div>
+</main>
+
+<script>
+const SERVIDOR_PADRAO = 'https://smartstock-production-a128e89e.up.railway.app';
+const REPETICAO_MS = 3000;   // a mesma etiqueta parada na frente da câmera não conta de novo
+const INTERVALO_MS = 250;    // pausa entre uma foto e a próxima
+const FALHAS_PARA_REDESCOBRIR = 5;
+
+const $ = (id) => document.getElementById(id);
+
+// ---------- Configuração (fica no localStorage deste navegador) ----------
+function lerSalvo(chave, padrao) {
+  try { return localStorage.getItem('smartstock-camera:' + chave) ?? padrao; } catch (e) { return padrao; }
+}
+function salvar(chave, valor) {
+  try { localStorage.setItem('smartstock-camera:' + chave, valor); } catch (e) {}
+}
+const cfg = {
+  servidor: lerSalvo('servidor', SERVIDOR_PADRAO),
+  senha: lerSalvo('senha', ''),
+  ip: lerSalvo('ip', ''),
+  modo: lerSalvo('modo', 'saida'),
+};
+$('servidor').value = cfg.servidor;
+$('senha').value = cfg.senha;
+$('ip').value = cfg.ip;
+if (!cfg.senha) $('config').open = true;
+
+const servidorUrl = () => cfg.servidor.trim().replace(/\/+$/, '');
+const limparIp = (texto) => texto.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+
+// ---------- Indicadores ----------
+function indicador(qual, tipo, texto) {
+  $('dot-' + qual).className = 'dot' + (tipo ? ' ' + tipo : '');
+  $('txt-' + qual).textContent = texto;
+}
+function status(tipo, texto) {
+  $('status').className = 'status' + (tipo ? ' ' + tipo : '');
+  $('status').textContent = texto;
+}
+
+// ---------- Modo ----------
+function mudarModo(modo) {
+  cfg.modo = modo;
+  salvar('modo', modo);
+  document.querySelectorAll('.modo button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.modo === modo)));
+  $('faixa').className = 'faixa ' + modo;
+  $('faixa').textContent = modo === 'entrada' ? 'ENTRADA' : 'SAÍDA';
+  ultimoCodigo = null; // trocar de modo libera a mesma etiqueta na hora
+}
+document.querySelectorAll('.modo button').forEach((b) => (b.onclick = () => mudarModo(b.dataset.modo)));
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea') || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.key === 'e' || e.key === 'E') mudarModo('entrada');
+  if (e.key === 's' || e.key === 'S') mudarModo('saida');
+});
+
+// ---------- Som ----------
+let audio = null;
+function bipe(ok) {
+  if (!audio) return;
+  const tons = ok ? [1046] : [330, 260];
+  tons.forEach((freq, i) => {
+    const inicio = audio.currentTime + i * 0.18;
+    const osc = audio.createOscillator();
+    const vol = audio.createGain();
+    osc.frequency.value = freq;
+    vol.gain.setValueAtTime(0.25, inicio);
+    vol.gain.exponentialRampToValueAtTime(0.001, inicio + 0.16);
+    osc.connect(vol).connect(audio.destination);
+    osc.start(inicio);
+    osc.stop(inicio + 0.17);
+  });
+}
+
+// ---------- Servidor ----------
+async function falarComServidor(metodo, corpo) {
+  const controle = new AbortController();
+  const limite = setTimeout(() => controle.abort(), 8000);
+  try {
+    const resp = await fetch(servidorUrl() + '/api/camera', {
+      method: metodo,
+      headers: corpo ? { 'Content-Type': 'application/json', 'X-Senha': cfg.senha } : { 'X-Senha': cfg.senha },
+      body: corpo ? JSON.stringify(corpo) : undefined,
+      cache: 'no-store',
+      signal: controle.signal,
+    });
+    const dados = await resp.json().catch(() => ({ ok: false, error: 'Resposta estranha do servidor (código ' + resp.status + ').' }));
+    if (resp.status === 401) {
+      indicador('servidor', 'err', 'Servidor: senha incorreta');
+      $('config').open = true;
+    } else {
+      indicador('servidor', 'ok', 'Servidor: conectado');
+    }
+    return dados;
+  } catch (e) {
+    indicador('servidor', 'err', 'Servidor: sem resposta');
+    return { ok: false, error: 'O servidor não respondeu. Confira a internet do notebook.' };
+  } finally {
+    clearTimeout(limite);
+  }
+}
+
+/** Descobre o IP da câmera: o digitado em Configurar ou o que a câmera avisou ao servidor. */
+async function descobrirCamera() {
+  if (cfg.ip) return limparIp(cfg.ip);
+  const dados = await falarComServidor('GET');
+  if (!dados.ok) throw new Error(dados.error);
+  if (!dados.ip) throw new Error('A câmera ainda não avisou o IP ao servidor. Confira se ela está ligada (o LED vermelho de trás acende quando entra no Wi-Fi).');
+  return dados.ip;
+}
+
+// ---------- Leitura ----------
+const canvas = document.createElement('canvas');
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+let rodando = false, temporizador = null, fotos = 0, falhas = 0, ipCamera = null;
+let ultimoCodigo = null, vistoEm = 0, urlAnterior = null;
+
+function mostrarResultado(codigo, resposta) {
+  const ok = Boolean(resposta.ok);
+  const box = $('result');
+  box.className = 'result ' + (ok ? 'ok' : 'err');
+  void box.offsetWidth;
+  box.classList.add('flash');
+  $('result-titulo').textContent = (cfg.modo === 'entrada' ? 'Entrada' : 'Saída') + (ok ? ' registrada' : ': não deu certo');
+  $('result-code').textContent = codigo;
+  $('result-msg').textContent = ok ? (resposta.message || 'Registrado.') : resposta.error;
+  bipe(ok);
+
+  const li = document.createElement('li');
+  const t = document.createElement('time');
+  t.textContent = new Date().toLocaleTimeString('pt-BR');
+  const tag = document.createElement('span');
+  tag.className = 'tag ' + cfg.modo;
+  tag.textContent = cfg.modo === 'entrada' ? 'ENTRADA' : 'SAÍDA';
+  const texto = document.createElement('span');
+  texto.textContent = codigo + ' — ' + (ok ? (resposta.message || 'ok') : resposta.error);
+  if (!ok) texto.className = 'erro-txt';
+  li.append(t, tag, texto);
+  const log = $('log');
+  if (log.firstElementChild && log.firstElementChild.classList.contains('muted')) log.innerHTML = '';
+  log.prepend(li);
+  while (log.children.length > 50) log.lastElementChild.remove();
+}
+
+async function enviarCodigo(codigo) {
+  if (!audio) { try { audio = new AudioContext(); } catch (e) {} }
+  const modo = cfg.modo;
+  const resposta = await falarComServidor('POST', { code: codigo, mode: modo });
+  mostrarResultado(codigo, resposta);
+}
+
+function codigoLido(codigo) {
+  const agora = Date.now();
+  if (codigo === ultimoCodigo && agora - vistoEm < REPETICAO_MS) { vistoEm = agora; return; }
+  ultimoCodigo = codigo;
+  vistoEm = agora;
+  enviarCodigo(codigo);
+}
+
+async function lerUmaFoto() {
+  if (!rodando) return;
+  const controle = new AbortController();
+  const limite = setTimeout(() => controle.abort(), 6000);
+  try {
+    if (!ipCamera) {
+      status('', 'Procurando a câmera...');
+      ipCamera = await descobrirCamera();
+    }
+    const resp = await fetch(`http://${ipCamera}/capture?t=${Date.now()}`, { cache: 'no-store', signal: controle.signal });
+    if (!resp.ok) throw new Error('A câmera respondeu com erro ' + resp.status + '.');
+    const blob = await resp.blob();
+    const imagem = await createImageBitmap(blob);
+    canvas.width = imagem.width;
+    canvas.height = imagem.height;
+    ctx.drawImage(imagem, 0, 0);
+    imagem.close();
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const achado = jsQR(pixels.data, pixels.width, pixels.height, { inversionAttempts: 'dontInvert' });
+
+    if (urlAnterior) URL.revokeObjectURL(urlAnterior);
+    urlAnterior = URL.createObjectURL(blob);
+    $('preview').src = urlAnterior;
+    fotos++;
+    falhas = 0;
+    $('fotos').textContent = `${fotos} fotos · ${pixels.width}x${pixels.height}`;
+    indicador('camera', 'ok', 'Câmera: ' + ipCamera);
+    status('ok', 'Lendo. Mostre a etiqueta para a câmera.');
+    if (achado && achado.data) codigoLido(achado.data.trim());
+  } catch (e) {
+    falhas++;
+    indicador('camera', 'err', 'Câmera: sem resposta');
+    const motivo = e.name === 'AbortError' ? `A câmera em ${ipCamera} demorou demais para responder.`
+      : e instanceof TypeError ? `Não consegui falar com a câmera em ${ipCamera}.`
+      : e.message;
+    status('err', motivo + '\nConfira: a câmera está ligada · o notebook está no mesmo Wi-Fi que ela · se o navegador pedir para acessar dispositivos da rede local, clique em Permitir.');
+    // A câmera pode ter trocado de IP (religou ou mudou de rede): pergunta de novo ao servidor.
+    if (falhas >= FALHAS_PARA_REDESCOBRIR && !cfg.ip) { ipCamera = null; falhas = 0; }
+  } finally {
+    clearTimeout(limite);
+    if (rodando) temporizador = setTimeout(lerUmaFoto, falhas ? 1500 : INTERVALO_MS);
+  }
+}
+
+$('comecar').onclick = () => {
+  if (typeof jsQR !== 'function') { status('err', 'O arquivo jsQR.js não carregou. Ele precisa estar na mesma pasta desta página.'); return; }
+  if (!audio) { try { audio = new AudioContext(); } catch (e) {} }
+  rodando = true;
+  falhas = 0;
+  $('comecar').disabled = true;
+  $('parar').disabled = false;
+  lerUmaFoto();
+};
+
+$('parar').onclick = () => {
+  rodando = false;
+  clearTimeout(temporizador);
+  $('comecar').disabled = false;
+  $('parar').disabled = true;
+  indicador('camera', '', 'Câmera: parada');
+  status('', 'Parado.');
+};
+
+$('salvar').onclick = async () => {
+  cfg.senha = $('senha').value;
+  cfg.servidor = $('servidor').value.trim() || SERVIDOR_PADRAO;
+  cfg.ip = limparIp($('ip').value);
+  $('servidor').value = cfg.servidor;
+  $('ip').value = cfg.ip;
+  salvar('senha', cfg.senha);
+  salvar('servidor', cfg.servidor);
+  salvar('ip', cfg.ip);
+  ipCamera = null;
+  status('', 'Testando...');
+  const dados = await falarComServidor('GET');
+  if (!dados.ok) { status('err', dados.error); return; }
+  $('config').open = false;
+  status('ok', dados.ip
+    ? `Senha certa. A câmera avisou o IP ${dados.ip}` + (dados.online ? '.' : ', mas não dá notícia há um tempo: confira se ela está ligada.')
+    : 'Senha certa. A câmera ainda não avisou o IP: ligue a câmera e espere uns 20 segundos.');
+};
+
+$('manual').onsubmit = (e) => {
+  e.preventDefault();
+  const codigo = $('codigo-manual').value.trim();
+  if (!codigo) return;
+  $('codigo-manual').value = '';
+  ultimoCodigo = codigo;
+  vistoEm = Date.now();
+  enviarCodigo(codigo);
+};
+
+mudarModo(cfg.modo === 'entrada' ? 'entrada' : 'saida');
+</script>
+</body>
+</html>

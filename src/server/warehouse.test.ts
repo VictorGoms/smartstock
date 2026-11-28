@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { seedState } from '../domain/seed'
-import { availableQty, ledPhase, lineAwaitingQr } from '../domain/types'
+import { availableQty, CAMERA_ONLINE_MS, cameraOnline, ledPhase, lineAwaitingQr } from '../domain/types'
 import type { LedColor, OrderRequest, WarehouseState } from '../domain/types'
 import { ledColorFor } from '../iot/device'
 import type { NicheFlags } from '../iot/device'
@@ -202,6 +202,24 @@ describe('câmera', () => {
     const total = t.state().movements.length
     expect(t.warehouse.handle(camera('NAO-EXISTE', 'entrada'))).toMatchObject({ ok: false })
     expect(t.state().movements).toHaveLength(total)
+  })
+
+  it('a CAM avisa o IP; conta como ligada até 40 s sem aviso e só registra no log quando conecta', () => {
+    const t = setupWarehouse()
+    expect(cameraOnline(t.state().device.camera, clock)).toBe(false)
+
+    t.warehouse.cameraPing('192.168.0.50', -55)
+    expect(t.state().device.camera).toEqual({ ip: '192.168.0.50', rssi: -55, lastSeenAt: clock })
+    const logs = t.state().log.length
+    clock += 15_000
+    t.warehouse.cameraPing('192.168.0.50', -56)
+    expect(t.state().log).toHaveLength(logs)
+
+    clock += CAMERA_ONLINE_MS
+    expect(cameraOnline(t.state().device.camera, clock)).toBe(false)
+    t.warehouse.cameraPing('172.20.10.3', -60)
+    expect(cameraOnline(t.state().device.camera, clock)).toBe(true)
+    expect(t.state().log.at(-1)?.text).toBe('Câmera conectada em 172.20.10.3')
   })
 })
 

@@ -1,6 +1,6 @@
 import { shippingCost, PAYMENT_OPTIONS, SHIPPING_OPTIONS } from '../domain/pricing'
 import { seedState } from '../domain/seed'
-import { availableQty, CATEGORIES, lineOpenQty, nicheLabel } from '../domain/types'
+import { availableQty, cameraOnline, CATEGORIES, lineOpenQty, nicheLabel } from '../domain/types'
 import type {
   Action,
   ActionResult,
@@ -184,6 +184,14 @@ export function createWarehouse({ initial, onChange, now = Date.now, simulator }
     if (state.bins.map((bin) => state.leds[bin.id].desired).join() !== desiredBefore) changed = true
     if (changed || now() - lastPublish >= HEARTBEAT_PUBLISH_MS) publish()
     return flags()
+  }
+
+  /** A ESP32-CAM avisa qual é o IP dela, para a página da câmera achá-la sem ninguém digitar. */
+  function cameraPing(ip: string, rssi: number | null) {
+    const before = state.device.camera
+    if (!before || before.ip !== ip || !cameraOnline(before, now())) log('camera', `Câmera conectada em ${ip}`)
+    state.device.camera = { ip, rssi, lastSeenAt: now() }
+    publish()
   }
 
   function deviceOffline() {
@@ -478,6 +486,7 @@ export function createWarehouse({ initial, onChange, now = Date.now, simulator }
     flags,
     deviceSync,
     deviceOffline,
+    cameraPing,
     handle(action: Action): ActionResult {
       const result = run(action)
       publish()

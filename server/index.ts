@@ -15,7 +15,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { extname, join, normalize, sep } from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
 import { seedState } from '../src/domain/seed'
-import { PUBLIC_ACTIONS } from '../src/domain/types'
+import { cameraOnline, PUBLIC_ACTIONS } from '../src/domain/types'
 import type { ActionResult, WarehouseState } from '../src/domain/types'
 import { decodeReport, encodeFlags } from '../src/iot/device'
 import { createSimulatedDevice } from '../src/iot/simulatedDevice'
@@ -136,7 +136,7 @@ setInterval(() => {
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-Senha',
 }
 
@@ -176,15 +176,40 @@ function handleDevice(url: URL, res: ServerResponse) {
   send(res, 200, encodeFlags(flags), 'text/plain', { 'Cache-Control': 'no-store' })
 }
 
-/** A página da câmera (aberta no notebook) manda aqui cada QR lido. */
+/** A ESP32-CAM avisa aqui, a cada 15 s, o IP dela na rede local. */
+function handleCameraPing(url: URL, res: ServerResponse) {
+  if (DEVICE_TOKEN && !sameSecret(url.searchParams.get('t') ?? '', DEVICE_TOKEN)) {
+    return send(res, 401, 'token invalido', 'text/plain')
+  }
+  const ip = url.searchParams.get('ip') ?? ''
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return send(res, 400, 'ip invalido', 'text/plain')
+  const rssi = Number(url.searchParams.get('rssi'))
+  warehouse.cameraPing(ip, Number.isFinite(rssi) && rssi < 0 ? rssi : null)
+  send(res, 200, 'ok', 'text/plain', { 'Cache-Control': 'no-store' })
+}
+
+/**
+ * A página da câmera (aberta no notebook) usa este endereço:
+ *   GET  pergunta o IP que a câmera avisou;
+ *   POST manda cada QR lido, com o modo (entrada ou saída).
+ */
 async function handleCamera(req: IncomingMessage, res: ServerResponse) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, CORS)
     return res.end()
   }
-  if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'Use POST.' }, CORS)
+  if (req.method !== 'POST' && req.method !== 'GET') return sendJson(res, 405, { ok: false, error: 'Use GET ou POST.' }, CORS)
   if (ADMIN_PASSWORD && !sameSecret(String(req.headers['x-senha'] ?? ''), ADMIN_PASSWORD)) {
     return sendJson(res, 401, { ok: false, error: 'Senha do painel incorreta.' }, CORS)
+  }
+  if (req.method === 'GET') {
+    const camera = warehouse.state().device.camera ?? null
+    return sendJson(
+      res,
+      200,
+      { ok: true, ip: camera?.ip ?? null, online: cameraOnline(camera, Date.now()), lastSeenAt: camera?.lastSeenAt ?? null },
+      { ...CORS, 'Cache-Control': 'no-store' },
+    )
   }
   let data: { code?: unknown; mode?: unknown }
   try {
@@ -240,6 +265,7 @@ const server = createServer(async (req, res) => {
   try {
     if (url.pathname === '/api/esp32') return handleDevice(url, res)
     if (url.pathname === '/api/camera') return await handleCamera(req, res)
+    if (url.pathname === '/api/camera/ping') return handleCameraPing(url, res)
     if (url.pathname === '/api/saude') return send(res, 200, 'ok', 'text/plain')
     if (url.pathname.startsWith('/api/')) return send(res, 404, 'Não encontrado', 'text/plain; charset=utf-8')
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'Método não permitido', 'text/plain; charset=utf-8')

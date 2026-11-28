@@ -262,6 +262,7 @@ export function seedState(now = Date.now()): WarehouseState {
       freeHeapKb: null,
       lastSeenAt: null,
       lastCameraRead: null,
+      camera: null,
       transport: 'wifi',
     },
     log: [],
