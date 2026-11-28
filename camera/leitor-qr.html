@@ -54,8 +54,10 @@
   .faixa { position: absolute; left: 10px; top: 10px; padding: 4px 10px; border-radius: 999px; font-size: 14px; font-weight: 700; color: #fff; }
   .faixa.entrada { background: var(--entrada); } .faixa.saida { background: var(--saida); }
 
+  .ajustes { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 12px; }
+  .ajustes label { display: grid; gap: 4px; font-size: 14px; font-weight: 600; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  input[type=text], input[type=password], input[type=url] { font: inherit; padding: 8px 12px; border: 1px solid #b9bfc8; border-radius: 8px; min-width: 0; flex: 1 1 200px; }
+  input[type=text], input[type=password], input[type=url], select { font: inherit; padding: 8px 12px; border: 1px solid #b9bfc8; border-radius: 8px; min-width: 0; flex: 1 1 200px; }
   .btn { padding: 9px 18px; border-radius: 8px; border: 1px solid var(--accent); background: #fff; color: var(--accent); font-weight: 600; }
   .btn.primary { background: var(--accent); color: #fff; }
   .btn.grande { padding: 12px 22px; font-size: 18px; }
@@ -97,6 +99,31 @@
     </div>
     <div class="status" id="status">Clique em Começar leitura. Na primeira vez, abra Configurar e coloque a senha do painel.</div>
 
+    <div class="card" id="ajustes">
+      <h2>Imagem da câmera</h2>
+      <p class="muted">Se a tela do celular aparece branca demais, escureça a exposição. Se as fotos demoram, diminua o tamanho. Fica guardado na câmera.</p>
+      <div class="ajustes">
+        <label>Exposição
+          <select id="aj-exposicao" data-ajuste="exposicao">
+            <option value="-2">−2 (mais escura)</option><option value="-1" selected>−1</option><option value="0">0</option>
+            <option value="1">+1</option><option value="2">+2 (mais clara)</option>
+          </select>
+        </label>
+        <label>Contraste
+          <select id="aj-contraste" data-ajuste="contraste">
+            <option value="-2">−2</option><option value="-1">−1</option><option value="0">0</option>
+            <option value="1">+1</option><option value="2" selected>+2 (máximo)</option>
+          </select>
+        </label>
+        <label>Tamanho da foto
+          <select id="aj-tamanho" data-ajuste="tamanho">
+            <option value="QVGA">320x240 (mais rápida)</option><option value="HVGA">480x320</option>
+            <option value="VGA" selected>640x480</option><option value="SVGA">800x600 (mais nítida)</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
     <details class="card" id="config">
       <summary>Configurar</summary>
       <label class="campo" for="senha">Senha do painel (a mesma do /admin)</label>
@@ -125,7 +152,7 @@
     <div class="result" id="result" role="status" aria-live="assertive">
       <div class="titulo" id="result-titulo">Esperando um QR code</div>
       <div class="code" id="result-code">—</div>
-      <div class="msg" id="result-msg">Mostre a etiqueta a uns 15 a 30 cm da câmera, parada e com luz batendo nela.</div>
+      <div class="msg" id="result-msg">Mostre a etiqueta a uns 20 a 40 cm da câmera, parada. Tela do celular com brilho no meio.</div>
     </div>
 
     <div class="card">
@@ -140,7 +167,7 @@
       <h2>Leituras</h2>
       <ul class="log" id="log"><li class="muted">Nada lido ainda.</li></ul>
       <p class="muted">Para ler o mesmo produto de novo, tire a etiqueta da frente da câmera por 3 segundos.
-        Etiquetas para imprimir: <a href="../firmware/testes/teste5_qrcode.html">teste5_qrcode.html</a>.</p>
+        Etiquetas dos 9 nichos: pasta <a href="etiquetas/folha_A4_9_etiquetas.pdf">etiquetas</a> (folha A4 para imprimir).</p>
     </div>
   </div>
 </main>
@@ -150,6 +177,9 @@ const SERVIDOR_PADRAO = 'https://smartstock-production-a128e89e.up.railway.app';
 const REPETICAO_MS = 3000;   // a mesma etiqueta parada na frente da câmera não conta de novo
 const INTERVALO_MS = 250;    // pausa entre uma foto e a próxima
 const FALHAS_PARA_REDESCOBRIR = 5;
+// Tempo para esperar cada foto: 3x a média das últimas, entre 4 e 15 s. Foto travada é largada e pede-se outra.
+const ESPERA_MIN_MS = 4000, ESPERA_MAX_MS = 15000;
+let mediaFotoMs = 3000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -306,16 +336,20 @@ function codigoLido(codigo) {
 async function lerUmaFoto() {
   if (!rodando) return;
   const controle = new AbortController();
-  // 15 s: com o sinal fraco da CAM, cada foto chega a levar 5 s ou mais (Wi-Fi para Wi-Fi é mais lento).
-  const limite = setTimeout(() => controle.abort(), 15000);
+  const espera = Math.min(ESPERA_MAX_MS, Math.max(ESPERA_MIN_MS, mediaFotoMs * 3));
+  const limite = setTimeout(() => controle.abort(), espera);
+  const inicio = performance.now();
   try {
     if (!ipCamera) {
       status('', 'Procurando a câmera...');
       ipCamera = await descobrirCamera();
     }
+    const ipDaFoto = ipCamera;
     const resp = await fetch(`http://${ipCamera}/capture?t=${Date.now()}`, { cache: 'no-store', signal: controle.signal });
     if (!resp.ok) throw new Error('A câmera respondeu com erro ' + resp.status + '.');
     const blob = await resp.blob();
+    mediaFotoMs = mediaFotoMs * 0.7 + (performance.now() - inicio) * 0.3;
+    if (ajustesDe !== ipDaFoto) carregarAjustes(ipDaFoto);
     const imagem = await createImageBitmap(blob);
     canvas.width = imagem.width;
     canvas.height = imagem.height;
@@ -329,13 +363,14 @@ async function lerUmaFoto() {
     $('preview').src = urlAnterior;
     fotos++;
     falhas = 0;
-    $('fotos').textContent = `${fotos} fotos · ${pixels.width}x${pixels.height}`;
+    $('fotos').textContent = `${fotos} fotos · ${pixels.width}x${pixels.height} · ${(mediaFotoMs / 1000).toFixed(1)} s por foto`;
     indicador('camera', 'ok', 'Câmera: ' + ipCamera);
     status('ok', 'Lendo. Mostre a etiqueta para a câmera.');
     if (achado && achado.data) codigoLido(achado.data.trim());
   } catch (e) {
     falhas++;
     indicador('camera', 'err', 'Câmera: sem resposta');
+    if (e.name === 'AbortError') mediaFotoMs = Math.min(ESPERA_MAX_MS, mediaFotoMs * 1.5);
     const motivo = e.name === 'AbortError' ? `A câmera em ${ipCamera} demorou demais para responder.`
       : e instanceof TypeError ? `Não consegui falar com a câmera em ${ipCamera}.`
       : e.message;
@@ -346,6 +381,35 @@ async function lerUmaFoto() {
     clearTimeout(limite);
     if (rodando) temporizador = setTimeout(lerUmaFoto, falhas ? 1500 : INTERVALO_MS);
   }
+}
+
+// ---------- Ajustes da imagem (ficam guardados na própria câmera) ----------
+let ajustesDe = null;
+async function carregarAjustes(ip) {
+  ajustesDe = ip;
+  try {
+    const dados = await (await fetch(`http://${ip}/ajuste`, { cache: 'no-store', signal: AbortSignal.timeout(8000) })).json();
+    for (const sel of document.querySelectorAll('[data-ajuste]')) {
+      if (dados[sel.dataset.ajuste] !== undefined) sel.value = String(dados[sel.dataset.ajuste]);
+      sel.disabled = false;
+    }
+  } catch (e) {
+    ajustesDe = null; // a câmera antiga não tem ajustes, ou não respondeu: tenta de novo na próxima foto
+  }
+}
+for (const sel of document.querySelectorAll('[data-ajuste]')) {
+  sel.disabled = true;
+  sel.onchange = async () => {
+    if (!ipCamera) return;
+    try {
+      const resp = await fetch(`http://${ipCamera}/ajuste?${sel.dataset.ajuste}=${encodeURIComponent(sel.value)}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      const dados = await resp.json();
+      if (!dados.ok) throw new Error(dados.erro);
+      status('ok', 'Ajuste guardado na câmera. A próxima foto já vem com ele.');
+    } catch (e) {
+      status('err', 'A câmera não aceitou o ajuste agora. Tente de novo.');
+    }
+  };
 }
 
 $('comecar').onclick = () => {

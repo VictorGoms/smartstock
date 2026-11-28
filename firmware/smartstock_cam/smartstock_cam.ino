@@ -10,6 +10,8 @@
 // (é uma cópia do firmware/smartstock_esp32_wifi/segredos.h). Ele não vai para o GitHub.
 
 #include "esp_camera.h"
+#include <ArduinoOTA.h>
+#include <Preferences.h>
 #include <esp_wifi.h>
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
@@ -48,9 +50,16 @@ const int LED_STATUS = 33;  // o LED vermelho pequeno de trás: aceso = Wi-Fi co
 
 // Nome na rede: dá para abrir http://smartstock-cam.local no notebook (quando a rede deixa).
 const char* NOME_NA_REDE = "smartstock-cam";
-// VGA (640x480) basta para ler uma etiqueta a 15-30 cm e deixa cada foto leve.
-const framesize_t TAMANHO_FOTO = FRAMESIZE_VGA;
-const int QUALIDADE_JPEG = 18;  // 10 = melhor e mais pesada; 20 = pior e mais leve (18: foto menor, QR ainda nítido)
+// Ajustes da imagem. Mudam pela rede (http://IP/ajuste) e ficam guardados na memória da câmera.
+// Padrão: imagem um pouco mais escura e com mais contraste, para a tela do celular não "estourar" de branco.
+struct Ajustes {
+  int exposicao = -1;  // -2 (mais escura) a 2 (mais clara)
+  int contraste = 2;   // -2 a 2
+  int brilho = 0;      // -2 a 2
+  int qualidade = 18;  // 8 (melhor e mais pesada) a 40 (pior e mais leve)
+  String tamanho = "VGA";
+} ajustes;
+Preferences memoria;
 const unsigned long AVISO_MS = 15000;
 
 WebServer servidor(80);
@@ -82,8 +91,8 @@ bool iniciarCamera() {
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  config.frame_size = TAMANHO_FOTO;
-  config.jpeg_quality = QUALIDADE_JPEG;
+  config.frame_size = FRAMESIZE_SVGA;  // reserva memória para o maior tamanho; o aplicarAjustes() escolhe o real
+  config.jpeg_quality = ajustes.qualidade;
   config.fb_count = 2;
   config.fb_location = CAMERA_FB_IN_PSRAM;
   config.grab_mode = CAMERA_GRAB_LATEST;  // sempre a foto mais nova, não uma guardada
@@ -101,6 +110,53 @@ bool iniciarCamera() {
   sensor_t* s = esp_camera_sensor_get();
   Serial.printf("Camera iniciada: sensor PID 0x%x (OV5640 = 0x5640)\n", s->id.PID);
   return true;
+}
+
+bool tamanhoValido(const String& nome, framesize_t& tamanho) {
+  if (nome == "QVGA") tamanho = FRAMESIZE_QVGA;       // 320x240
+  else if (nome == "HVGA") tamanho = FRAMESIZE_HVGA;  // 480x320
+  else if (nome == "VGA") tamanho = FRAMESIZE_VGA;    // 640x480
+  else if (nome == "SVGA") tamanho = FRAMESIZE_SVGA;  // 800x600
+  else return false;
+  return true;
+}
+
+void aplicarAjustes() {
+  if (!cameraOk) return;
+  sensor_t* s = esp_camera_sensor_get();
+  framesize_t tamanho;
+  if (!tamanhoValido(ajustes.tamanho, tamanho)) tamanho = FRAMESIZE_VGA;
+  s->set_framesize(s, tamanho);
+  s->set_quality(s, ajustes.qualidade);
+  s->set_ae_level(s, ajustes.exposicao);
+  s->set_contrast(s, ajustes.contraste);
+  s->set_brightness(s, ajustes.brilho);
+}
+
+void lerAjustesGuardados() {
+  memoria.begin("camera", true);
+  ajustes.exposicao = memoria.getInt("exposicao", ajustes.exposicao);
+  ajustes.contraste = memoria.getInt("contraste", ajustes.contraste);
+  ajustes.brilho = memoria.getInt("brilho", ajustes.brilho);
+  ajustes.qualidade = memoria.getInt("qualidade", ajustes.qualidade);
+  ajustes.tamanho = memoria.getString("tamanho", ajustes.tamanho);
+  memoria.end();
+}
+
+void guardarAjustes() {
+  memoria.begin("camera", false);
+  memoria.putInt("exposicao", ajustes.exposicao);
+  memoria.putInt("contraste", ajustes.contraste);
+  memoria.putInt("brilho", ajustes.brilho);
+  memoria.putInt("qualidade", ajustes.qualidade);
+  memoria.putString("tamanho", ajustes.tamanho);
+  memoria.end();
+}
+
+String ajustesJson() {
+  return "{\"ok\":true,\"exposicao\":" + String(ajustes.exposicao) + ",\"contraste\":" + String(ajustes.contraste) +
+         ",\"brilho\":" + String(ajustes.brilho) + ",\"qualidade\":" + String(ajustes.qualidade) + ",\"tamanho\":\"" +
+         ajustes.tamanho + "\"}";
 }
 
 // Libera a página aberta no notebook (arquivo local) a ler as fotos.
@@ -142,6 +198,49 @@ void tirarFoto() {
   servidor.send(200, "image/jpeg", "");
   servidor.client().write(foto->buf, foto->len);
   esp_camera_fb_return(foto);
+}
+
+// GET /ajuste mostra os ajustes; GET /ajuste?exposicao=-2&contraste=1&tamanho=QVGA&qualidade=15 muda e guarda.
+bool lerNumero(const char* nome, int minimo, int maximo, int& destino, String& erro) {
+  if (!servidor.hasArg(nome)) return true;
+  int valor = servidor.arg(nome).toInt();
+  if (valor < minimo || valor > maximo) {
+    erro = String(nome) + " fora da faixa";
+    return false;
+  }
+  destino = valor;
+  return true;
+}
+
+void paginaAjuste() {
+  cabecalhosLiberados();
+  servidor.sendHeader("Cache-Control", "no-store");
+  String erro;
+  Ajustes novo = ajustes;
+  bool ok = lerNumero("exposicao", -2, 2, novo.exposicao, erro) && lerNumero("contraste", -2, 2, novo.contraste, erro) &&
+            lerNumero("brilho", -2, 2, novo.brilho, erro) && lerNumero("qualidade", 8, 40, novo.qualidade, erro);
+  if (ok && servidor.hasArg("tamanho")) {
+    framesize_t t;
+    String nome = servidor.arg("tamanho");
+    nome.toUpperCase();
+    if (tamanhoValido(nome, t)) novo.tamanho = nome;
+    else {
+      erro = "tamanho deve ser QVGA, HVGA, VGA ou SVGA";
+      ok = false;
+    }
+  }
+  if (!ok) {
+    servidor.send(400, "application/json", "{\"ok\":false,\"erro\":\"" + erro + "\"}");
+    return;
+  }
+  if (servidor.args() > 0) {
+    ajustes = novo;
+    aplicarAjustes();
+    guardarAjustes();
+    Serial.printf("Ajustes: exposicao %d, contraste %d, brilho %d, qualidade %d, tamanho %s\n", ajustes.exposicao,
+                  ajustes.contraste, ajustes.brilho, ajustes.qualidade, ajustes.tamanho.c_str());
+  }
+  servidor.send(200, "application/json", ajustesJson());
 }
 
 void responderPreflight() {
@@ -267,7 +366,9 @@ void setup() {
   Serial.println();
   Serial.println("SmartStock ESP32-CAM");
 
+  lerAjustesGuardados();
   cameraOk = iniciarCamera();
+  aplicarAjustes();
 
   WiFi.persistent(false);  // não guarda a rede na memória: quem decide a rede é o segredos.h
   WiFi.mode(WIFI_STA);
@@ -282,6 +383,17 @@ void setup() {
   servidor.on("/", HTTP_GET, paginaInicial);
   servidor.on("/capture", HTTP_GET, tirarFoto);
   servidor.on("/capture", HTTP_OPTIONS, responderPreflight);
+  servidor.on("/ajuste", HTTP_GET, paginaAjuste);
+  servidor.on("/ajuste", HTTP_OPTIONS, responderPreflight);
+
+  // Atualização do programa pelo Wi-Fi (espota, porta 3232), protegida pela mesma chave do servidor.
+  ArduinoOTA.setHostname(NOME_NA_REDE);
+  ArduinoOTA.setPassword(DEVICE_TOKEN);
+  ArduinoOTA.setMdnsEnabled(false);  // o mDNS já é cuidado pelo conectarWifi()
+  ArduinoOTA.onStart([]() { Serial.println("Atualizando o programa pelo Wi-Fi..."); });
+  ArduinoOTA.onEnd([]() { Serial.println("Atualizacao recebida. Reiniciando."); });
+  ArduinoOTA.onError([](ota_error_t e) { Serial.printf("Atualizacao falhou (erro %u)\n", e); });
+  ArduinoOTA.begin();
   servidor.begin();
 
   xTaskCreatePinnedToCore(tarefaAviso, "aviso", 10240, nullptr, 1, nullptr, 0);
@@ -300,5 +412,6 @@ void loop() {
     ESP.restart();
   }
   servidor.handleClient();
+  ArduinoOTA.handle();
   delay(2);
 }
