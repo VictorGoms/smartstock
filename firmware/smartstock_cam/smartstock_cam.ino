@@ -196,8 +196,8 @@ void tirarFoto() {
     return;
   }
   fotos++;
-  // Sem isto, a rede segura cada pedacinho da foto esperando confirmação (algoritmo de Nagle)
-  // e uma foto de 25 KB demorava de 4 a 7 segundos.
+  // Envia cada pedaço da foto sem esperar (desliga o algoritmo de Nagle).
+  // A lentidão das fotos vinha do Wi-Fi fraco: ver escolherModo() (802.11b).
   servidor.client().setNoDelay(true);
   cabecalhosLiberados();
   servidor.sendHeader("Cache-Control", "no-store");
