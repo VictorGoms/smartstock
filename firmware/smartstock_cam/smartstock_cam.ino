@@ -18,6 +18,14 @@
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include "segredos.h"
+#ifndef WIFI3_NOME
+#define WIFI3_NOME ""
+#define WIFI3_SENHA ""
+#endif
+
+// As redes que a câmera conhece, na ordem do segredos.h (1 = hotspot do iPhone, 2 = casa, 3 = repetidor de casa).
+const char* const REDE_NOME[3] = {WIFI_NOME, WIFI2_NOME, WIFI3_NOME};
+const char* const REDE_SENHA[3] = {WIFI_SENHA, WIFI2_SENHA, WIFI3_SENHA};
 
 // O que a busca encontrou de cada rede do segredos.h: canal e endereço (BSSID) do roteador.
 struct RedeAchada {
@@ -323,23 +331,25 @@ const char* motivoReinicio() {
 
 // Busca passiva e demorada (400 ms por canal). A busca rápida que o WiFi.begin() faz sozinho
 // não enxergava o roteador de casa (sinal fraco), embora ele estivesse lá.
-void procurarRedes(RedeAchada& r1, RedeAchada& r2) {
-  r1.achou = r2.achou = false;
+void procurarRedes(RedeAchada achadas[3]) {
+  for (int k = 0; k < 3; k++) achadas[k].achou = false;
   WiFi.disconnect();
   delay(100);
   int n = WiFi.scanNetworks(false, true, true, 400);
+  bool alguma = false;
   for (int i = 0; i < n; i++) {
     String nome = WiFi.SSID(i);
-    RedeAchada* alvo = nullptr;
-    if (strlen(WIFI_NOME) > 0 && nome == WIFI_NOME) alvo = &r1;
-    else if (strlen(WIFI2_NOME) > 0 && nome == WIFI2_NOME) alvo = &r2;
-    if (!alvo || (alvo->achou && alvo->rssi >= WiFi.RSSI(i))) continue;
-    alvo->achou = true;
-    alvo->canal = WiFi.channel(i);
-    alvo->rssi = WiFi.RSSI(i);
-    memcpy(alvo->bssid, WiFi.BSSID(i), 6);
+    for (int k = 0; k < 3; k++) {
+      RedeAchada& alvo = achadas[k];
+      if (strlen(REDE_NOME[k]) == 0 || nome != REDE_NOME[k]) continue;
+      if (alvo.achou && alvo.rssi >= WiFi.RSSI(i)) continue;
+      alvo.achou = alguma = true;
+      alvo.canal = WiFi.channel(i);
+      alvo.rssi = WiFi.RSSI(i);
+      memcpy(alvo.bssid, WiFi.BSSID(i), 6);
+    }
   }
-  if (!r1.achou && !r2.achou) {
+  if (!alguma) {
     Serial.printf("Nenhuma rede do segredos.h apareceu na busca. A camera enxerga %d redes:", n);
     for (int i = 0; i < n; i++) Serial.printf(" [canal %d, %d dBm]", WiFi.channel(i), WiFi.RSSI(i));
     Serial.println();
@@ -378,13 +388,20 @@ void conectarWifi() {
   Serial.println("Procurando o Wi-Fi...");
   while (true) {
     escolherModo();
-    RedeAchada r1, r2;
-    procurarRedes(r1, r2);
-    // Primeiro as redes que apareceram na busca; se nenhuma apareceu, tenta mesmo assim.
-    bool conectou = (r1.achou && tentarRede(1, WIFI_NOME, WIFI_SENHA, r1)) ||
-                    (r2.achou && tentarRede(2, WIFI2_NOME, WIFI2_SENHA, r2)) ||
-                    (!r1.achou && !r2.achou &&
-                     (tentarRede(1, WIFI_NOME, WIFI_SENHA, r1) || tentarRede(2, WIFI2_NOME, WIFI2_SENHA, r2)));
+    RedeAchada achadas[3];
+    procurarRedes(achadas);
+    int ordem[3] = {0, 1, 2};
+    if (achadas[2].achou && (!achadas[1].achou || achadas[2].rssi > achadas[1].rssi)) {
+      ordem[1] = 2;
+      ordem[2] = 1;
+    }
+    bool algumaAchada = achadas[0].achou || achadas[1].achou || achadas[2].achou;
+    bool conectou = false;
+    for (int j = 0; j < 3 && !conectou; j++) {
+      int k = ordem[j];
+      // Primeiro as redes que apareceram na busca; se nenhuma apareceu, tenta todas mesmo assim.
+      if (achadas[k].achou || !algumaAchada) conectou = tentarRede(k + 1, REDE_NOME[k], REDE_SENHA[k], achadas[k]);
+    }
     if (conectou) break;
     modoB = !modoB;
     Serial.printf("Nenhuma rede do segredos.h conectou. No iPhone, ligue Maximizar Compatibilidade. Tentando de novo (modo %s)...\n",
