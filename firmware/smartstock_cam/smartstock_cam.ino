@@ -10,7 +10,6 @@
 // (é uma cópia do firmware/smartstock_esp32_wifi/segredos.h). Ele não vai para o GitHub.
 
 #include "esp_camera.h"
-#include <HTTPUpdateServer.h>
 #include <Preferences.h>
 #include <esp_wifi.h>
 #include <ESPmDNS.h>
@@ -63,7 +62,6 @@ Preferences memoria;
 const unsigned long AVISO_MS = 15000;
 
 WebServer servidor(80);
-HTTPUpdateServer atualizador;  // novo programa pelo Wi-Fi: POST em /atualizar (usuário smartstock, senha = DEVICE_TOKEN)
 // Hora (millis) do último aviso aceito pelo servidor. Se o aviso travar, o loop() reinicia a câmera.
 volatile unsigned long ultimoAvisoOk = 0;
 const unsigned long AVISO_TRAVADO_MS = 180000;  // 3 minutos sem conseguir avisar
@@ -269,7 +267,18 @@ void tarefaAviso(void*) {
           Serial.println("Servidor avisado do IP");
         }
         else if (codigo == 401) Serial.println("Servidor recusou a chave: confira DEVICE_TOKEN no segredos.h");
-        else Serial.printf("Servidor nao respondeu ao aviso (codigo %d)\n", codigo);
+        else {
+          // Detalhe do erro: TLS, nome do servidor (DNS) e memória, para saber onde falhou.
+          char erroTls[100] = "";
+          cliente.lastError(erroTls, sizeof(erroTls));
+          String host = String(SERVIDOR_URL);
+          host.replace("https://", "");
+          IPAddress ipServidor;
+          bool dnsOk = WiFi.hostByName(host.c_str(), ipServidor);
+          Serial.printf("Servidor nao respondeu ao aviso (codigo %d; tls: %s; dns: %s; memoria %u KB, maior bloco %u KB)\n",
+                        codigo, erroTls, dnsOk ? ipServidor.toString().c_str() : "falhou", ESP.getFreeHeap() / 1024,
+                        heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024);
+        }
         http.end();
       }
     }
@@ -287,6 +296,30 @@ const char* motivoWifi(wl_status_t s) {
 
 // Último motivo de desconexão informado pelo Wi-Fi (código do ESP-IDF), para o diagnóstico.
 volatile int ultimoMotivo = 0;
+// Para o diagnóstico (/diag): quantas vezes o Wi-Fi caiu e o motivo da última queda.
+volatile unsigned long quedas = 0;
+volatile int motivoUltimaQueda = 0;
+volatile unsigned long quedaEm = 0;
+bool conectouAlgumaVez = false;
+
+// Potência máxima do rádio. A câmera ouve bem o roteador, mas o roteador quase não ouvia a câmera.
+void potenciaMaxima() {
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);
+}
+
+const char* motivoReinicio() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "ligou na tomada";
+    case ESP_RST_SW: return "reinicio pelo programa";
+    case ESP_RST_PANIC: return "erro no programa (panic)";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "travou (watchdog)";
+    case ESP_RST_BROWNOUT: return "faltou energia (brownout): troque o carregador ou o cabo";
+    case ESP_RST_EXT: return "botao de reset";
+    default: return "outro";
+  }
+}
 
 // Busca passiva e demorada (400 ms por canal). A busca rápida que o WiFi.begin() faz sozinho
 // não enxergava o roteador de casa (sinal fraco), embora ele estivesse lá.
@@ -333,9 +366,18 @@ bool tentarRede(int numero, const char* nome, const char* senha, const RedeAchad
   return false;
 }
 
+// Modo do rádio. O 802.11b é mais lento (até 11 Mbit/s, sobra para fotos de 15 KB), mas nesta câmera
+// funciona muito melhor: no mesmo lugar, a foto caiu de 3-6 s para 0,3 s e o ping de 124 ms para 13 ms.
+// Se a rede não aceitar o modo b, a câmera alterna para o modo normal (b/g/n) na rodada seguinte.
+bool modoB = true;
+void escolherModo() {
+  esp_wifi_set_protocol(WIFI_IF_STA, modoB ? WIFI_PROTOCOL_11B : (WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N));
+}
+
 void conectarWifi() {
   Serial.println("Procurando o Wi-Fi...");
   while (true) {
+    escolherModo();
     RedeAchada r1, r2;
     procurarRedes(r1, r2);
     // Primeiro as redes que apareceram na busca; se nenhuma apareceu, tenta mesmo assim.
@@ -344,7 +386,9 @@ void conectarWifi() {
                     (!r1.achou && !r2.achou &&
                      (tentarRede(1, WIFI_NOME, WIFI_SENHA, r1) || tentarRede(2, WIFI2_NOME, WIFI2_SENHA, r2)));
     if (conectou) break;
-    Serial.println("Nenhuma rede do segredos.h conectou. No iPhone, ligue Maximizar Compatibilidade. Tentando de novo...");
+    modoB = !modoB;
+    Serial.printf("Nenhuma rede do segredos.h conectou. No iPhone, ligue Maximizar Compatibilidade. Tentando de novo (modo %s)...\n",
+                  modoB ? "802.11b" : "normal b/g/n");
   }
   // Economia de energia desligada depois de conectar: com ela ligada, o roteador entrega os pacotes
   // em lotes e cada foto levava de 4 a 7 segundos.
@@ -352,7 +396,10 @@ void conectarWifi() {
   esp_wifi_set_ps(WIFI_PS_NONE);
   ultimoAvisoOk = millis();  // conta os 3 minutos a partir da conexão
   digitalWrite(LED_STATUS, LOW);
-  Serial.printf("Wi-Fi conectado em \"%s\" (%d dBm)\n", WiFi.SSID().c_str(), WiFi.RSSI());
+  potenciaMaxima();
+  conectouAlgumaVez = true;
+  Serial.printf("Wi-Fi conectado em \"%s\" (%d dBm, potencia %.1f dBm, modo %s)\n", WiFi.SSID().c_str(), WiFi.RSSI(),
+                WiFi.getTxPower() / 4.0, modoB ? "802.11b" : "normal b/g/n");
   Serial.printf("Camera pronta em http://%s  (ou http://%s.local)\n", WiFi.localIP().toString().c_str(), NOME_NA_REDE);
   MDNS.end();
   if (MDNS.begin(NOME_NA_REDE)) MDNS.addService("http", "tcp", 80);
@@ -375,9 +422,20 @@ void setup() {
   WiFi.mode(WIFI_STA);
   // Brasil: canais 1 a 13. Sem isto, o ESP32 só procura do 1 ao 11 e não acha roteador nos canais 12 e 13.
   esp_wifi_set_country_code("BR", true);
+  Serial.printf("Ligou porque: %s. Potencia do Wi-Fi: %.1f dBm (padrao)", motivoReinicio(), WiFi.getTxPower() / 4.0);
+  potenciaMaxima();
+  Serial.printf(" -> %.1f dBm\n", WiFi.getTxPower() / 4.0);
   WiFi.setAutoReconnect(false);  // a reconexão é feita no loop(), tentando as duas redes
   WiFi.setMinSecurity(WIFI_AUTH_OPEN);  // aceita roteador com segurança antiga (WPA) também
-  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) { ultimoMotivo = info.wifi_sta_disconnected.reason; },
+  WiFi.onEvent(
+      [](WiFiEvent_t, WiFiEventInfo_t info) {
+        ultimoMotivo = info.wifi_sta_disconnected.reason;
+        if (conectouAlgumaVez && WiFi.status() != WL_CONNECTED) {
+          quedas++;
+          motivoUltimaQueda = ultimoMotivo;
+          quedaEm = millis();
+        }
+      },
                ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   conectarWifi();
 
@@ -385,10 +443,19 @@ void setup() {
   servidor.on("/capture", HTTP_GET, tirarFoto);
   servidor.on("/capture", HTTP_OPTIONS, responderPreflight);
   servidor.on("/ajuste", HTTP_GET, paginaAjuste);
+  servidor.on("/diag", HTTP_GET, []() {
+    cabecalhosLiberados();
+    servidor.sendHeader("Cache-Control", "no-store");
+    String json = "{\"ligada_ha_s\":" + String(millis() / 1000) + ",\"ligou_porque\":\"" + motivoReinicio() +
+                  "\",\"rssi\":" + String(WiFi.RSSI()) + ",\"potencia_dbm\":" + String(WiFi.getTxPower() / 4.0, 1) + ",\"modo\":\"" + (modoB ? "802.11b" : "b/g/n") + "\"" +
+                  ",\"quedas_wifi\":" + String(quedas) + ",\"motivo_ultima_queda\":" + String(motivoUltimaQueda) +
+                  ",\"ultima_queda_ha_s\":" + (quedaEm ? String((millis() - quedaEm) / 1000) : String("null")) +
+                  ",\"fotos\":" + String(fotos) + ",\"memoria_livre_kb\":" + String(ESP.getFreeHeap() / 1024) +
+                  ",\"aviso_ok_ha_s\":" + String((millis() - ultimoAvisoOk) / 1000) + "}";
+    servidor.send(200, "application/json", json);
+  });
   servidor.on("/ajuste", HTTP_OPTIONS, responderPreflight);
 
-  // Atualização do programa pelo Wi-Fi, pelo próprio servidor web (o espota esbarra no firewall do Windows).
-  atualizador.setup(&servidor, "/atualizar", "smartstock", DEVICE_TOKEN);
   servidor.begin();
 
   xTaskCreatePinnedToCore(tarefaAviso, "aviso", 10240, nullptr, 1, nullptr, 0);
